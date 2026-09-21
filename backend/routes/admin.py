@@ -23,6 +23,7 @@ from services.issuance_service import (
     generate_issuance_certificate,
     issuance_to_dict,
 )
+
 from services.auth import require_roles
 from services.land_registration import DOCS_DIR, parcel_to_dict
 
@@ -313,6 +314,7 @@ def review_verification(
     if rec.status == "ISSUED":
         apply_issued_to_listing(db, rec)
 
+
     db.commit()
     result = issuance_to_dict(rec, db)
     result["message"] = f"Issuance updated to {rec.status}"
@@ -337,3 +339,4 @@ def download_issuance_certificate(
     if not path or not path.exists():
         raise HTTPException(status_code=404, detail="Certificate PDF not found")
     return FileResponse(path, filename=f"issuance_certificate_{rec.id}.pdf", media_type="application/pdf")
+

@@ -14,6 +14,7 @@ class CreditIssuance(Base):
     issuance). registry_serial_number is only a live registry ID once a human
     pastes the serial issued outside this platform; otherwise it is a
     CarbonChain tracking serial.
+
     """
 
     __tablename__ = "credit_issuances"
@@ -38,6 +39,7 @@ class CreditIssuance(Base):
     verifier_notes = Column(Text, nullable=True)
     registry_serial_number = Column(String, nullable=True)
     pdf_path = Column(String, nullable=True)
+
 
     evidence_notes = Column(Text, nullable=True)
 

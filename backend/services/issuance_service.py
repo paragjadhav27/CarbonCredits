@@ -15,6 +15,7 @@ platform; otherwise it is a CarbonChain tracking serial.
 
 from datetime import datetime
 from pathlib import Path
+
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -56,6 +57,9 @@ STATUS_FLOW: dict[str, set[str]] = {
 DISCLAIMER = (
     "Tracks a Verra/Gold Standard-style verification & issuance workflow for audit purposes. "
     "No live registry API is called at any stage — real issuance still requires manual "
+DISCLAIMER = (
+    "Tracks a Verra/Gold Standard-style verification & issuance workflow for audit purposes. "
+    "No live registry API is called at any stage — real issuance still requires manual "
     "registry submission and review by an accredited independent third-party auditor (VVB)."
 )
 
@@ -86,6 +90,7 @@ def generate_tracking_serial(rec: CreditIssuance) -> str:
     prefix = "VCS" if rec.registry == "VERRA" else "GS"
     year = datetime.utcnow().year
     return f"CC-TRACK-{prefix}-IN-MH-{rec.id:05d}-{year}"
+
 
 
 def advance_status(rec: CreditIssuance, new_status: str) -> None:
@@ -273,6 +278,7 @@ def issuance_to_dict(rec: CreditIssuance, db: Session) -> dict[str, Any]:
         "parcel_id": rec.parcel_id,
         "registry": rec.registry,
         "registry_label": REGISTRY_LABELS.get(rec.registry, rec.registry),
+
         "methodology": rec.methodology,
         "status": rec.status,
         "preliminary_annual_tco2e": rec.preliminary_annual_tco2e,
@@ -283,11 +289,13 @@ def issuance_to_dict(rec: CreditIssuance, db: Session) -> dict[str, Any]:
         "registry_serial_number": rec.registry_serial_number,
         "evidence_notes": rec.evidence_notes,
         "has_certificate": bool(rec.pdf_path),
+
         "submitted_at": rec.submitted_at.isoformat() if rec.submitted_at else None,
         "verification_started_at": rec.verification_started_at.isoformat() if rec.verification_started_at else None,
         "verified_at": rec.verified_at.isoformat() if rec.verified_at else None,
         "issued_at": rec.issued_at.isoformat() if rec.issued_at else None,
         "created_at": rec.created_at.isoformat() if rec.created_at else None,
         "next_statuses": sorted(STATUS_FLOW.get(rec.status or "NOT_SUBMITTED", set())),
+
         "disclaimer": DISCLAIMER,
     }

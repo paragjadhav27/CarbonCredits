@@ -34,6 +34,7 @@ from services.issuance_service import (
     DISCLAIMER,
     validate_registry_methodology,
 )
+
 from services.auth import require_roles
 from services.biomass import analyze_parcel
 from services.carbon import biomass_to_carbon
@@ -214,6 +215,7 @@ def analyze_registered_land(
             "agbd_source": result.get("agbd_source"),
             "model_name": result.get("model_name"),
             "model_version": result.get("model_version"),
+
             "ndvi_change": result.get("ndvi_change"),
         },
         "carbon_stock": carbon_data,
@@ -592,6 +594,7 @@ def submit_for_verification(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+
     listing = db.query(LandListing).filter(
         LandListing.id == listing_id,
         LandListing.owner_user_id == user.id,
@@ -706,3 +709,4 @@ def _listing_dict(l: LandListing, db: Session) -> dict:
         "issuance": issuance_summary(issuance),
         "created_at": l.created_at.isoformat() if l.created_at else None,
     }
+
