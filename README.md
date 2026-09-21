@@ -1,8 +1,13 @@
-# CarbonCredits
+# CarbonChain
+
+CarbonChain is a Mumbai/Thane carbon-credit marketplace demonstration with
+landowner, company, and admin portals. It combines server-computed land and
+carbon analysis with a local Hardhat blockchain audit layer.
 
 ## Requirements
-- Python 3.11+ (or compatible Python 3.x)
-- pip
+- Python 3.11+ (or a compatible Python version)
+- Node.js and npm
+- PowerShell on Windows (commands in [start.md](start.md))
 
 ## Install dependencies
 From the project root:
@@ -11,14 +16,30 @@ From the project root:
 pip install -r backend/requirements.txt
 ```
 
+For local tests:
+
+```bash
+pip install -r backend/requirements-dev.txt
+```
+
 If you need the dependencies individually:
 
 ```bash
 pip install fastapi uvicorn sqlalchemy requests python-multipart
 ```
 
+## Quick start
+
+For the complete local startup sequence, including Hardhat deployment, use
+[start.md](start.md).
+
+For a full role-by-role demonstration, use
+[explanation.md](explanation.md).
+
+The older [explaination.md](explaination.md) file is kept as a compatibility alias.
+
 ## Backend
-Start the backend from the project root:
+Start the backend from the repository root:
 
 ```bash
 python backend/main.py
@@ -29,27 +50,40 @@ This will seed the database if needed and start the API server on:
 - http://localhost:8000
 - API docs: http://localhost:8000/docs
 
+The backend exposes OpenAPI documentation at `http://127.0.0.1:8000/docs`.
+
 ## Frontend
 The frontend files live in `frontend/`.
 
-Option 1: Use a static file server
+Use a static file server:
 
 ```bash
 cd frontend
-python -m http.server 8080
+python -m http.server 5500
 ```
 
 Then open:
 
-- http://127.0.0.1:8080
+- http://127.0.0.1:5500/index.html
 
-Option 2: Use VS Code Live Server
-- Open `frontend/index.html`
-- Start Live Server
+Do not open the HTML files with `file://`; the frontend expects an HTTP
+origin and the backend API.
+
+## Health checks
+
+```text
+GET /health/live
+GET /health/ready
+GET /api/blockchain/status
+```
+
+`/health/live` checks only that FastAPI is running. `/health/ready` checks both
+the database and the configured Hardhat RPC and returns HTTP 503 if a required
+dependency is unavailable.
 
 ## Portal Login (Landowner / Company / Admin)
 
-Open http://127.0.0.1:8080/login.html after starting both servers.
+Open http://127.0.0.1:5500/login.html after starting both servers.
 
 | Role | Email | Password | Portal |
 |------|-------|----------|--------|
@@ -71,11 +105,54 @@ Open http://127.0.0.1:8080/login.html after starting both servers.
 3. Submit lease inquiry → track landowner response
 4. Look up issued credits by registry / tracking serial
 
+### Lease blockchain audit
+
+When a company and landowner progress a lease, CarbonRegistry records the
+following local Hardhat milestones:
+
+```text
+DRAFT → LANDOWNER_SIGNED → COMPANY_SIGNED → PAID
+```
+
+The timeline can be read with:
+
+```text
+GET /api/blockchain/leases/{contract_id}/events
+```
+
+The landowner, company, and admin contract cards expose this audit timeline
+alongside the SQLite contract status.
+
 ### Admin flow
 1. Login → review pending land documents and KYC submissions
 2. Verify/reject after offline document check
 3. Monitor company ↔ landowner lease inquiries
 4. Credit issuance queue: assign third-party VVB → record verified tCO₂e → issue serial
+
+## Blockchain audit
+
+The local contracts are:
+
+- `CarbonCreditToken`: owner-only CCT minting and public retirement
+- `CarbonRegistry`: project, trade, and lease audit records
+
+Chain-backed application actions store `tx_hash` and `block_number` in SQLite.
+Lease contracts record this lifecycle:
+
+```text
+DRAFT → LANDOWNER_SIGNED → COMPANY_SIGNED → PAID
+```
+
+Recent events:
+
+```text
+GET /api/blockchain/recent
+GET /api/blockchain/leases/{contract_id}/events
+```
+
+Wallet addresses are validated and the zero address is rejected. In the local
+demo, users without a configured wallet use the issuer account as the actor;
+this is not real user-controlled wallet signing.
 
 ## Parcel / AGBD Biomass API
 
@@ -152,11 +229,37 @@ python scripts/validate_gedi.py --bbox 72.9 19.2 73.0 19.25
 | PATCH | `/api/admin/verification/{id}` | admin | Assign VVB / verify / issue |
 | GET | `/api/registry/credits/{serial}` | public | Look up issued serial |
 
-### Additional dependencies
+## Testing
 
-```bash
-pip install shapely pyproj numpy rasterio Pillow
+Run backend tests:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q backend\tests
 ```
 
+Run smart-contract tests:
 
-"# CarbonCredits2" 
+```powershell
+cd blockchain
+npx hardhat test
+```
+
+The backend suite covers authentication, role protection, land/document
+validation and access, lease transitions, blockchain rollback, and issuance
+rules.
+
+## Demo limitations
+
+The public dashboard labels its headline metrics, charts, activity feed, order
+book, and liquidity pools as illustrative or simulated. They are not live
+market statistics. The trade endpoint records an audit event, but it does not
+yet implement token escrow or atomic INR settlement. Verra/Gold Standard
+issuance remains a manual workflow model; no live registry API is called.
+
+### Additional dependencies
+
+These packages are already included in `backend/requirements.txt`:
+
+```bash
+shapely pyproj numpy rasterio Pillow web3
+```

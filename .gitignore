@@ -7,10 +7,14 @@ __pycache__/
 .Python
 
 # Virtual environments
+.venv/
 venv/
 .env/
 backend/venv/
 frontend/venv/
+
+# Local secrets
+backend/.env
 
 # IDE/editor files
 .vscode/
@@ -33,6 +37,11 @@ data/
 
 # Logs
 *.log
+
+# Hardhat build output and installed dependencies
+blockchain/node_modules/
+blockchain/artifacts/
+blockchain/cache/
 
 # Temporary files
 *.tmp

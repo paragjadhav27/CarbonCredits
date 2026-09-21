@@ -1,6 +1,7 @@
+import math
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, validator
 
 
 class UserRegister(BaseModel):
@@ -91,6 +92,12 @@ class ContractSign(BaseModel):
 class PaymentRecord(BaseModel):
     amount_inr: float = Field(gt=0)
     reference: str = Field(min_length=3, max_length=200)
+
+    @validator("amount_inr")
+    def amount_must_be_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("amount_inr must be finite")
+        return value
 
 
 class MessageCreate(BaseModel):

@@ -22,6 +22,7 @@ from schemas.auth import (
     IssuanceSubmit,
 )
 from services.contract_service import create_contract_from_inquiry, contract_to_dict, generate_contract_pdf
+from services import blockchain
 from services.issuance_service import (
     advance_status,
     generate_issuance_certificate,
@@ -400,15 +401,19 @@ def respond_to_inquiry(
     inq.status = body.status
     inq.landowner_response = body.landowner_response
     inq.responded_at = datetime.utcnow()
-    db.commit()
-
     contract_info = None
     if body.status == "ACCEPTED":
         try:
             contract = create_contract_from_inquiry(db, inq)
             contract_info = {"contract_id": contract.id, "status": contract.status}
-        except Exception as e:
-            contract_info = {"error": str(e)}
+        except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+            db.rollback()
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        db.commit()
 
     return {
         "message": f"Inquiry {body.status.lower()}",
@@ -451,6 +456,17 @@ def sign_contract_landowner(
         contract.status = "SIGNED"
     else:
         contract.status = "PARTIALLY_SIGNED"
+    try:
+        actor_address = user.wallet_address or blockchain.get_issuer_address()
+        chain_result = blockchain.record_lease_milestone(
+            contract.id,
+            "LANDOWNER_SIGNED",
+            actor_address,
+        )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    contract.tx_hash = chain_result["tx_hash"]
     db.commit()
 
     generate_contract_pdf(db, contract)

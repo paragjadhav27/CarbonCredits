@@ -9,6 +9,7 @@
 
 import os
 import sys
+import math
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -28,9 +29,9 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
-from sqlalchemy import Column, DateTime, Float, Integer, String, func
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, Field, validator
+from sqlalchemy import Column, DateTime, Float, Integer, String, func, text
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 from utils.fetch_ndvi import fetch_ndvi_for_zones
@@ -57,6 +58,7 @@ from routes.estimate import router as estimate_router
 from routes.registry import router as registry_router
 from seed_users import seed_users
 from migrate import migrate_schema
+from services import blockchain
 
 ENV = os.getenv("CARBONCHAIN_ENV", "development")
 
@@ -91,6 +93,8 @@ class Credit(Base):
     amount_cct = Column(Integer)
     pact_score = Column(Float)
     minted_at  = Column(DateTime, default=datetime.utcnow)
+    tx_hash    = Column(String, nullable=True)
+    block_number = Column(Integer, nullable=True)
 
 
 class Trade(Base):
@@ -103,6 +107,8 @@ class Trade(Base):
     price_inr  = Column(Float)
     total_inr  = Column(Float)
     traded_at  = Column(DateTime, default=datetime.utcnow)
+    tx_hash    = Column(String, nullable=True)
+    block_number = Column(Integer, nullable=True)
 
 
 class NdviRecord(Base):
@@ -342,7 +348,12 @@ class HTTPSRedirectMiddleware(BaseHTTPMiddleware):
     """Redirect HTTP → HTTPS when running in production behind a reverse proxy."""
     async def dispatch(self, request: Request, call_next):
         proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-        if proto == "http" and request.url.path not in ("/", "/health"):
+        if proto == "http" and request.url.path not in (
+            "/",
+            "/health",
+            "/health/live",
+            "/health/ready",
+        ):
             url = request.url.replace(scheme="https")
             return RedirectResponse(url=str(url), status_code=301)
         return await call_next(request)
@@ -390,14 +401,28 @@ class ProjectCreate(BaseModel):
 
 class CreditMint(BaseModel):
     project_id: int
-    amount_cct: int
+    amount_cct: int = Field(gt=0)
     pact_score: float
+    wallet_address: Optional[str] = None
+
+    @validator("pact_score")
+    def pact_score_must_be_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("pact_score must be finite")
+        return value
 
 
 class TradeCreate(BaseModel):
     trade_type: str    # BUY or SELL
-    amount_cct: int
-    price_inr:  float
+    amount_cct: int = Field(gt=0)
+    price_inr:  float = Field(gt=0)
+    wallet_address: Optional[str] = None
+
+    @validator("price_inr")
+    def price_must_be_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("price_inr must be finite")
+        return value
 
 
 class StatusUpdate(BaseModel):
@@ -416,6 +441,45 @@ def root():
         "environment": ENV,
         "database": database_info(),
     }
+
+
+@app.get("/health/live", tags=["Health"])
+def liveness():
+    """Confirm that the API process is alive without checking dependencies."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["Health"])
+def readiness():
+    """Report database and blockchain readiness without propagating failures."""
+    database = {"status": "unavailable"}
+    db = None
+    try:
+        db = SessionLocal()
+        db.execute(text("SELECT 1"))
+        database = {"status": "ok"}
+    except Exception:
+        database = {"status": "unavailable"}
+    finally:
+        if db is not None:
+            db.close()
+
+    blockchain_status = {"status": "unavailable"}
+    try:
+        if blockchain.chain_is_reachable():
+            blockchain_status = {"status": "ok", **blockchain.get_chain_status()}
+    except Exception:
+        blockchain_status = {"status": "unavailable"}
+
+    ready = database["status"] == "ok" and blockchain_status["status"] == "ok"
+    payload = {
+        "status": "ok" if ready else "not_ready",
+        "dependencies": {
+            "database": database,
+            "blockchain": blockchain_status,
+        },
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
 
 
 #  DASHBOARD
@@ -527,7 +591,20 @@ def mint_credits(data: CreditMint, db: Session = Depends(get_db)):
     if project.status == "REJECTED":
         raise HTTPException(status_code=400, detail="Cannot mint credits for a rejected project")
 
-    credit              = Credit(**data.dict())
+    try:
+        recipient = data.wallet_address or blockchain.get_issuer_address()
+        chain_result = blockchain.mint_credits(
+            recipient,
+            data.amount_cct,
+            data.project_id,
+            data.pact_score,
+        )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    credit              = Credit(**data.dict(exclude={"wallet_address"}))
+    credit.tx_hash      = chain_result["tx_hash"]
+    credit.block_number = chain_result["block_number"]
     project.tokens_issued += data.amount_cct
     project.pact_score   = data.pact_score
     project.status       = "ACTIVE"
@@ -558,12 +635,25 @@ def create_trade(data: TradeCreate, db: Session = Depends(get_db)):
 
     fee       = data.amount_cct * data.price_inr * 0.003
     total_inr = (data.amount_cct * data.price_inr) + fee
+    price_wei = int(round(data.price_inr * 10**12))
+    try:
+        trader = data.wallet_address or blockchain.get_issuer_address()
+        chain_result = blockchain.record_trade(
+            trader,
+            data.trade_type.upper(),
+            data.amount_cct,
+            price_wei,
+        )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     trade = Trade(
         trade_type=data.trade_type.upper(),
         amount_cct=data.amount_cct,
         price_inr=data.price_inr,
         total_inr=round(total_inr, 2),
+        tx_hash=chain_result["tx_hash"],
+        block_number=chain_result["block_number"],
     )
     db.add(trade)
     db.commit()
@@ -573,6 +663,55 @@ def create_trade(data: TradeCreate, db: Session = Depends(get_db)):
         "trade":   trade,
         "fee_inr": round(fee, 2),
     }
+
+
+@app.get("/api/blockchain/recent", tags=["Blockchain"])
+def get_recent_blockchain_events():
+    """Return recent chain events in the shape used by the blockchain dashboard."""
+    try:
+        events = (
+            blockchain.get_recent_mint_events()
+            + blockchain.get_recent_trade_events()
+            + blockchain.get_recent_lease_milestone_events()
+        )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return sorted(
+        events,
+        key=lambda event: (event["block_number"], event["tx_hash"]),
+        reverse=True,
+    )
+
+
+@app.get("/api/blockchain/leases/{contract_id}/events", tags=["Blockchain"])
+def get_lease_blockchain_events(contract_id: int):
+    """Return the on-chain lifecycle for a landowner/company lease contract."""
+    try:
+        return blockchain.get_recent_lease_milestone_events(
+            limit=100,
+            contract_id=contract_id,
+        )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/blockchain/status", tags=["Blockchain"])
+def get_blockchain_status():
+    """Return live connectivity information for the configured blockchain RPC."""
+    if not blockchain.chain_is_reachable():
+        return {
+            "connected": False,
+            "network": None,
+            "latest_block": None,
+        }
+    try:
+        return blockchain.get_chain_status()
+    except blockchain.ChainUnavailableError:
+        return {
+            "connected": False,
+            "network": None,
+            "latest_block": None,
+        }
 
 
 #  REAL SATELLITE / NDVI DATA

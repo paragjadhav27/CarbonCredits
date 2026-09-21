@@ -39,6 +39,23 @@ def migrate_schema():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE land_listings ADD COLUMN parcel_id INTEGER"))
 
+    legacy_columns = {
+        "users": [("wallet_address", "VARCHAR")],
+        "credits": [("tx_hash", "VARCHAR"), ("block_number", "INTEGER")],
+        "trades": [("tx_hash", "VARCHAR"), ("block_number", "INTEGER")],
+        "lease_contracts": [("tx_hash", "VARCHAR")],
+    }
+    with engine.begin() as conn:
+        for table_name, additions in legacy_columns.items():
+            if table_name not in existing_tables:
+                continue
+            existing = {c["name"] for c in inspector.get_columns(table_name)}
+            for col, typedef in additions:
+                if col not in existing:
+                    conn.execute(
+                        text(f"ALTER TABLE {table_name} ADD COLUMN {col} {typedef}")
+                    )
+
     # Ensure new tables exist (lease_contracts, inquiry_messages, refresh_tokens, credit_issuances)
     # These are created via Base.metadata.create_all, but we call it here as safety net
     from models.lease_contract import LeaseContract

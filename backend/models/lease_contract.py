@@ -30,6 +30,7 @@ class LeaseContract(Base):
     payment_reference = Column(String, nullable=True)
     payment_status = Column(String, default="UNPAID")
     paid_at = Column(DateTime, nullable=True)
+    tx_hash = Column(String, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -3,7 +3,23 @@
 > **Purpose:** Mumbai / Thane carbon credit marketplace demo with real satellite data where available, role-based portals, and a landowner → verification → listing → company workflow.
 
 **Repo:** https://github.com/FinalYearProject-CarbonCredits/CarbonCredits  
-**Last major update:** Verified issuance (Verra/GS + VVB) and AGBD-Lite Random Forest
+**Last major update:** Local Hardhat blockchain layer, registry + lease milestones, and end-to-end demo workflow validation
+
+## Current status snapshot
+
+✅ Implemented
+- Real local Hardhat chain with `CarbonCreditToken` and `CarbonRegistry`
+- Web3-backed mint, trade, and lease milestone recording through `backend/services/blockchain.py`
+- SQLite + chain tx metadata (`tx_hash`, `block_number`) for chain-backed row creation
+- Landowner document upload, admin verification, KYC flow, lease inquiry, and contract signing/payment
+- Blockchain status and recent-event APIs for the frontend
+- UI fixes for persistent carbon analysis results and boundary area display
+
+🔜 Planned / future work
+- Full credit retirement workflow in the portal and backend
+- Stronger wallet ownership flow beyond demo issuer fallback
+- Replace remaining static market panels with live data or clearer demo labeling
+- More production-ready deployment tooling (Docker, CI, monitoring, migration tooling)
 
 ---
 
@@ -35,8 +51,8 @@ Two terminals are required — **different folders, different commands**:
 - Live weather ticker (Open-Meteo)
 - MODIS NDVI refresh endpoint
 - Forest Map tab with parcel draw + biomass analysis (`POST /api/parcels`)
-- Calculator, blockchain, and trading tabs (**partially simulated UI**)
-- Trade execute wired to `POST /api/trades` (records in SQLite)
+- Calculator and trading tabs (**partially simulated UI**)
+- Blockchain tab reads local Hardhat events; trade execute records SQLite + registry events
 
 ### 2. Authentication & roles
 
@@ -228,7 +244,7 @@ All portal carbon figures start labelled **PRELIMINARY**. After admin records th
 - Hero stats (14.2M tCO₂, ₹847Cr, etc.) → hardcoded HTML
 - Chart time series → random `genData()` in `app.js`
 - Live activity feed → rotating fake messages
-- Blockchain visual chain → simulated (mint partially writes DB)
+- Blockchain visual chain → real local Hardhat mint, trade, and lease-milestone events
 - Order book / DEX liquidity → static HTML
 - CCT price ₹1,240 → hardcoded default
 - Project `claimed_co2` → `area × 3.2` heuristic in seed
@@ -261,7 +277,7 @@ All portal carbon figures start labelled **PRELIMINARY**. After admin records th
 | Item | Status |
 |------|--------|
 | Wire all trading UI to backend | Execute trade done; order book still static |
-| Real blockchain integration | Simulated UI only |
+| Real blockchain integration | Local Hardhat/Web3 integration complete for mint, trade, and lease milestones |
 | Mobile-responsive portal polish | Basic layout only |
 | Email alerts (KYC approved, inquiry received) | Not built |
 | Admin dashboard analytics | Lists only, no charts |

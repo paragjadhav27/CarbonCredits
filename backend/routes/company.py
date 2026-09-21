@@ -25,6 +25,7 @@ from services.auth import require_roles
 from models.lease_contract import LeaseContract
 from models.inquiry_message import InquiryMessage
 from services.contract_service import contract_to_dict, generate_contract_pdf
+from services import blockchain
 from services.issuance_service import issuance_summary, latest_issuance_for_listing
 
 
@@ -308,9 +309,7 @@ def submit_lease_inquiry(
     )
 
     db.add(inquiry)
-
     db.commit()
-
     db.refresh(inquiry)
 
 
@@ -415,6 +414,17 @@ def sign_contract_company(
         contract.status = "SIGNED"
     else:
         contract.status = "PARTIALLY_SIGNED"
+    try:
+        actor_address = user.wallet_address or blockchain.get_issuer_address()
+        chain_result = blockchain.record_lease_milestone(
+            contract.id,
+            "COMPANY_SIGNED",
+            actor_address,
+        )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    contract.tx_hash = chain_result["tx_hash"]
     db.commit()
 
     generate_contract_pdf(db, contract)
@@ -444,6 +454,17 @@ def record_payment(
     contract.payment_status = "PAID"
     contract.paid_at = datetime.utcnow()
     contract.status = "COMPLETED"
+    try:
+        actor_address = user.wallet_address or blockchain.get_issuer_address()
+        chain_result = blockchain.record_lease_milestone(
+            contract.id,
+            "PAID",
+            actor_address,
+        )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    contract.tx_hash = chain_result["tx_hash"]
     db.commit()
 
     generate_contract_pdf(db, contract)

@@ -25,7 +25,7 @@ async function loadPendingLand() {
         Centroid: ${p.centroid_lat}, ${p.centroid_lon}<br>
         Document: ${p.document_type?.replace(/_/g, ' ')} · ${p.document_filename}
       </div>
-      <a href="${BACKEND}${p.document_url}" target="_blank" class="btn btn-outline" style="margin-top:10px;display:inline-block;">View Uploaded Document</a>
+      <button class="btn btn-outline" onclick="viewLandDocument(${p.id})" style="margin-top:10px;">View Uploaded Document</button>
       <div style="display:flex;gap:8px;margin-top:12px;">
         <button class="btn btn-green" onclick="reviewLand(${p.id}, 'VERIFIED')">✓ Verify (matches document)</button>
         <button class="btn btn-outline" onclick="reviewLand(${p.id}, 'REJECTED')">Reject</button>
@@ -33,6 +33,34 @@ async function loadPendingLand() {
     </div>
   `).join('');
 }
+
+window.viewLandDocument = async (parcelId) => {
+  const preview = window.open('', '_blank');
+  if (!preview) {
+    toast('Allow pop-ups to view the uploaded document');
+    return;
+  }
+  preview.document.title = 'Loading uploaded document...';
+  try {
+    const res = await apiFetch(`/admin/land/${parcelId}/document`);
+    if (!res.ok) {
+      let detail = 'Unable to load uploaded document';
+      try {
+        const data = await res.json();
+        detail = data.detail || detail;
+      } catch {
+        // Keep the user-facing fallback when the server response is not JSON.
+      }
+      throw new Error(detail);
+    }
+    const documentUrl = URL.createObjectURL(await res.blob());
+    preview.location.href = documentUrl;
+    setTimeout(() => URL.revokeObjectURL(documentUrl), 60_000);
+  } catch (e) {
+    preview.close();
+    toast(e.message);
+  }
+};
 
 window.reviewLand = async (parcelId, status) => {
   const notes = status === 'VERIFIED'
@@ -146,6 +174,8 @@ async function loadContracts() {
         · Company: ${c.company_signed ? '✓ signed' : '✗'}
         ${c.payment_reference ? ' · Payment ref: ' + c.payment_reference : ''}
       </div>
+      <button class="btn btn-outline" style="margin-top:10px;" onclick="loadLeaseTimeline(${c.id}, 'lease-timeline-${c.id}')">View blockchain audit</button>
+      <div id="lease-timeline-${c.id}" style="font-size:11px;margin-top:8px;"></div>
     </div>`).join('');
 }
 

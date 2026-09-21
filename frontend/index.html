@@ -35,8 +35,8 @@
     </div>
     <div class="nav-status">
       <a href="login.html" class="btn btn-green" style="font-size:11px;padding:8px 14px;margin-right:12px;">Portal Login</a>
-      <div class="status-dot"></div>
-      NETWORK LIVE
+      <div class="status-dot" id="chain-status-dot"></div>
+      <span id="chain-status-label">NETWORK CHECKING</span>
     </div>
   </nav>
 
@@ -50,6 +50,9 @@
       <div class="hero-title">CARBON<br><span>CHAIN</span></div>
       <div class="hero-sub">AI-verified, blockchain-registered carbon credits. Transparent, comparable, and liquid —
         powered by satellite data and the PACT methodology.</div>
+      <div class="hero-sub" style="color:var(--amber);font-size:11px;margin-top:8px;">
+        Demonstration dashboard: headline metrics, charts, and trading-book values are illustrative until backed by live market data.
+      </div>
       <div class="hero-meta">
         <div class="hero-stat">
           <div class="hero-stat-val">14.2M</div>
@@ -97,7 +100,7 @@
       <div class="section-2col">
         <div>
           <div class="section-head">
-            <div class="section-title">Live Activity</div><span class="badge badge-green">LIVE</span>
+            <div class="section-title">Illustrative Activity</div><span class="badge badge-amber">DEMO DATA</span>
           </div>
           <div class="feed" id="live-feed">
             <div class="feed-item">
@@ -309,14 +312,14 @@
           <div class="section-title">Blockchain Registry</div>
           <div class="section-sub">// Immutable carbon credit ledger — PoS energy-efficient chain</div>
         </div>
-        <button class="btn btn-green" id="btn-add-block">+ Mint Block</button>
+        <button class="btn btn-green" id="btn-refresh-chain">⟳ Refresh Chain</button>
       </div>
 
       <div class="section-3col" style="margin-bottom:24px;">
         <div class="card">
           <div class="card-title">// Chain Height</div>
-          <div class="card-val green" id="chain-height">28,492</div>
-          <div class="card-sub">Blocks since genesis (Jan 2022)</div>
+          <div class="card-val green" id="chain-height">—</div>
+          <div class="card-sub">Latest Hardhat testnet block</div>
         </div>
         <div class="card">
           <div class="card-title">// Total Tokens</div>
@@ -347,7 +350,8 @@
           <div class="form-group"><label class="form-label">PACT Score</label><input class="form-input" id="mint-pact"
               value="91.2"></div>
           <div class="form-group"><label class="form-label">Recipient Wallet</label><input class="form-input"
-              id="mint-wallet" value="0x7f3a...9b21"></div>
+              id="mint-wallet" placeholder="0x70997970C51812dc3A010C7d01b50e0d17dc79C8">
+            <div style="font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:6px;">Hardhat demo: 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 or 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC</div>
           <button class="btn btn-green btn-full" id="btn-mint-token">⬡ MINT TOKEN ON-CHAIN</button>
         </div>
 
@@ -427,7 +431,7 @@
           <div class="metric-change up">↑ 34% vs yesterday</div>
         </div>
         <div class="card">
-          <div class="card-title">// Pool Liquidity</div>
+          <div class="card-title">// Pool Liquidity <span class="badge badge-amber">SIMULATED</span></div>
           <div class="card-val blue">₹22.3Cr</div>
           <div class="card-sub">Across 4 active pools</div>
         </div>
@@ -468,7 +472,7 @@
           </div>
 
           <div class="card" style="margin-top:16px;">
-            <div class="card-title">// Liquidity Pools</div>
+            <div class="card-title">// Liquidity Pools <span class="badge badge-amber">SIMULATED</span></div>
             <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
               <div
                 style="display:flex; align-items:center; justify-content:space-between; padding:10px; background:var(--bg3); border-radius:4px;">
@@ -514,7 +518,7 @@
             <div class="chart-wrap"><canvas id="chart-price"></canvas></div>
           </div>
           <div class="card">
-            <div class="card-title">// Order Book</div>
+            <div class="card-title">// Order Book <span class="badge badge-amber">SIMULATED</span></div>
             <table>
               <thead>
                 <tr>

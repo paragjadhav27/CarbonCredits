@@ -153,6 +153,8 @@ async function loadContracts() {
         <span class="payment-badge ${c.payment_status}">${c.payment_status}</span>
         ${c.payment_reference ? ' · Ref: ' + c.payment_reference : ''}
       </div>
+      <button class="btn btn-outline" style="margin-top:10px;" onclick="loadLeaseTimeline(${c.id}, 'lease-timeline-${c.id}')">View blockchain audit</button>
+      <div id="lease-timeline-${c.id}" style="font-size:11px;margin-top:8px;"></div>
       <div style="display:flex;gap:8px;margin-top:12px;">
         ${!c.company_signed ? '<button class="btn btn-green" onclick="signContract(' + c.id + ')">✍ Sign Contract</button>' : ''}
         ${c.status === 'SIGNED' && c.payment_status === 'UNPAID' ? '<button class="btn btn-amber" onclick="recordPayment(' + c.id + ', ' + c.total_lease_inr + ')">💳 Record Payment</button>' : ''}

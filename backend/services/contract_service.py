@@ -10,6 +10,7 @@ from models.land_listing import LandListing
 from models.lease_contract import LeaseContract
 from models.lease_inquiry import LeaseInquiry
 from models.user import User
+from services import blockchain
 
 CONTRACTS_DIR = Path(__file__).resolve().parent.parent / "data" / "contracts"
 CONTRACTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -41,6 +42,19 @@ def create_contract_from_inquiry(db: Session, inquiry: LeaseInquiry) -> LeaseCon
         status="DRAFT",
     )
     db.add(contract)
+    db.flush()
+
+    actor_address = (
+        db.query(User).filter(User.id == contract.landowner_user_id).first()
+    )
+    actor_wallet = actor_address.wallet_address if actor_address else None
+    actor_wallet = actor_wallet or blockchain.get_issuer_address()
+    chain_result = blockchain.record_lease_milestone(
+        contract.id,
+        "DRAFT",
+        actor_wallet,
+    )
+    contract.tx_hash = chain_result["tx_hash"]
     db.commit()
     db.refresh(contract)
 
@@ -228,6 +242,7 @@ def contract_to_dict(contract: LeaseContract, db: Session) -> dict:
         "payment_status": contract.payment_status,
         "payment_reference": contract.payment_reference,
         "paid_at": contract.paid_at.isoformat() if contract.paid_at else None,
+        "tx_hash": contract.tx_hash,
         "has_pdf": contract.pdf_path is not None,
         "created_at": contract.created_at.isoformat() if contract.created_at else None,
     }

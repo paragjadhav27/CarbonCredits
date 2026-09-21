@@ -15,5 +15,6 @@ class User(Base):
     full_name = Column(String, nullable=False)
     organization = Column(String, nullable=True)
     phone = Column(String, nullable=True)
+    wallet_address = Column(String, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)

@@ -121,3 +121,27 @@ function toast(msg, elId = 'toast') {
   t.classList.add('show');
   setTimeout(() => t.classList.remove('show'), 3500);
 }
+
+window.loadLeaseTimeline = async (contractId, elementId) => {
+  const el = document.getElementById(elementId);
+  if (!el) return;
+  el.textContent = 'Loading blockchain milestones...';
+  try {
+    const res = await apiFetch(`/blockchain/leases/${contractId}/events`);
+    const events = await res.json();
+    if (!res.ok) throw new Error(events.detail || 'Unable to load blockchain milestones');
+    if (!events.length) {
+      el.textContent = 'No blockchain milestones recorded yet.';
+      return;
+    }
+    el.innerHTML = events.map(event => `
+      <div style="border-top:1px solid var(--border);padding:6px 0;">
+        <strong style="color:var(--green);">${event.milestone}</strong>
+        <span style="color:var(--text3);"> · block #${event.block_number}</span><br>
+        <span style="font-family:var(--mono);font-size:10px;color:var(--text3);">${event.tx_hash}</span>
+      </div>
+    `).join('');
+  } catch (error) {
+    el.textContent = error.message;
+  }
+};

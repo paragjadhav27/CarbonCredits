@@ -28,7 +28,7 @@ function showPage(pageId, event) {
   if (pageId === 'projects')   loadProjects();
   if (pageId === 'satellite')  loadSatellitePage();
   if (pageId === 'trading')    loadTrades();
-  if (pageId === 'blockchain' && !chainsRendered) renderChain();
+  if (pageId === 'blockchain') renderChain();
 }
 
 //  TOAST
@@ -78,7 +78,7 @@ function initCharts() {
 }
 
 
-//  LIVE FEED (dashboard)
+//  ILLUSTRATIVE FEED (dashboard)
 
 const feedItems = [
   ['green', 'Sanjay Gandhi NP — 1,200 tCO₂ batch verified',     '// NDVI scan complete'],
@@ -107,7 +107,7 @@ setInterval(() => {
 
 let dashboardRefreshInterval = null;
 
-// Fallback static data if backend is offline
+// Fallback data is explicitly marked as illustrative in the dashboard UI.
 const DASHBOARD_FALLBACK = {
   total_credits_cct: 185200,
   total_volume_inr: 229648000,
@@ -393,21 +393,37 @@ async function registerProject() {
 //  BLOCKCHAIN
 
 let chainsRendered = false;
-let blockHeight    = 28492;
-const blocks       = [
-  { num: 28488, hash: 'a4f9...c21e', data: 'MINT 24,800 CCT\nSGNP · 89.2 PACT' },
-  { num: 28489, hash: 'b7d2...8f31', data: 'TRANSFER 2,000 CCT\nDEX Pool B' },
-  { num: 28490, hash: 'c1a8...5d9a', data: 'MINT 4,100 CCT\nThane Mangroves · 84.1 PACT' },
-  { num: 28491, hash: 'd3f4...2b7c', data: 'RETIRE 500 CCT\nTata Chemicals offset' },
-  { num: 28492, hash: 'e9c6...4f12', data: 'MINT 2,700 CCT\nAarey Colony · 78.5 PACT' }
-];
+let chainEvents = [];
 
-function renderChain() {
-  chainsRendered = true;
+async function renderChain() {
   const chain    = document.getElementById('chain-display');
   if (!chain) return;
+  chain.innerHTML = '<div class="card-sub">Loading chain events...</div>';
+  try {
+    const response = await fetch(`${API}/blockchain/recent`, {
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    chainEvents = await response.json();
+  } catch (error) {
+    chainEvents = [];
+    chain.innerHTML = '<div class="card-sub">Blockchain unavailable — start the Hardhat node and refresh.</div>';
+    toast('Could not load blockchain events');
+    return;
+  }
+
+  chainsRendered = true;
   chain.innerHTML = '';
-  blocks.forEach((b, i) => {
+  if (!chainEvents.length) {
+    chain.innerHTML = '<div class="card-sub">No blockchain events recorded yet.</div>';
+    return;
+  }
+
+  const latestBlock = Math.max(...chainEvents.map(event => event.block_number));
+  const height = document.getElementById('chain-height');
+  if (height) height.textContent = latestBlock.toLocaleString();
+
+  chainEvents.forEach((event, i) => {
     if (i > 0) {
       const arrow       = document.createElement('div');
       arrow.className   = 'block-arrow';
@@ -416,34 +432,53 @@ function renderChain() {
     }
     const block = document.createElement('div');
     block.className = 'block';
-    if (i === blocks.length - 1) block.style.borderColor = 'var(--green)';
-    block.innerHTML = `<div class="block-num">#${b.num}</div><div class="block-hash">${b.hash}</div><div class="block-data">${b.data.replace('\n','<br>')}</div>`;
-    block.onclick   = () => toast(`Block #${b.num} — Hash: ${b.hash}`);
+    if (i === 0) block.style.borderColor = 'var(--green)';
+    const title = event.event_type === 'CreditMinted'
+      ? 'MINT'
+      : event.event_type === 'TradeRecorded'
+        ? 'TRADE'
+        : 'LEASE';
+    const amount = Number(event.amount || 0).toLocaleString();
+    const details = event.event_type === 'CreditMinted'
+      ? `Project #${event.project_id} · PACT ${(event.pact_score_bps / 100).toFixed(2)}`
+      : event.event_type === 'TradeRecorded'
+        ? `${event.trade_type} · ${event.trader}`
+        : `Contract #${event.contract_id} · ${event.milestone} · ${event.actor}`;
+    block.innerHTML = `
+      <div class="block-num">#${event.block_number}</div>
+      <div class="block-hash">${event.tx_hash}</div>
+      <div class="block-data">${title} ${amount} CCT<br>${details}<br>${event.timestamp}</div>`;
+    block.onclick = () => toast(`Block #${event.block_number} — Tx: ${event.tx_hash}`);
     chain.appendChild(block);
   });
 }
 
-function addBlock() {
-  blockHeight++;
-  const el = document.getElementById('chain-height');
-  if (el) el.textContent = blockHeight.toLocaleString();
-  const types = ['MINT', 'TRANSFER', 'RETIRE'];
-  const type  = types[Math.floor(Math.random() * 3)];
-  const amt   = Math.floor(Math.random() * 3000 + 200);
-  const hash  = Math.random().toString(36).substr(2, 4) + '...' + Math.random().toString(36).substr(2, 4);
-  blocks.push({ num: blockHeight, hash, data: `${type} ${amt} CCT\nMumbai/Thane Region` });
-  if (blocks.length > 6) blocks.shift();
-  if (chainsRendered) renderChain();
-  const chain = document.getElementById('chain-display');
-  if (chain) chain.scrollLeft = chain.scrollWidth;
-  toast(`Block #${blockHeight} added — ${type} ${amt} CCT`);
+function updateChainStatus(data) {
+  const dot = document.getElementById('chain-status-dot');
+  const label = document.getElementById('chain-status-label');
+  if (dot) dot.style.background = data.connected ? 'var(--green)' : 'var(--red)';
+  if (dot) dot.style.boxShadow = data.connected ? '0 0 8px var(--green)' : '0 0 8px var(--red)';
+  if (label) label.textContent = data.connected
+    ? `NETWORK LIVE · BLOCK ${data.latest_block}`
+    : 'NETWORK OFFLINE';
+}
+
+async function pollChainStatus() {
+  try {
+    const response = await fetch(`${API}/blockchain/status`, { signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    updateChainStatus(await response.json());
+  } catch (error) {
+    updateChainStatus({ connected: false });
+  }
 }
 
 async function mintToken() {
   const proj  = document.getElementById('mint-project')?.value;
   const amt   = document.getElementById('mint-amount')?.value;
   const pact  = document.getElementById('mint-pact')?.value;
-  if (!proj || !amt) { toast('Please fill all fields'); return; }
+  const wallet = document.getElementById('mint-wallet')?.value.trim();
+  if (!proj || !amt || !pact || !wallet) { toast('Please fill all fields'); return; }
 
   try {
     // Find the matching project from DB
@@ -455,22 +490,20 @@ async function mintToken() {
     const res  = await fetch(`${API}/credits/mint`, {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project_id: pid, amount_cct: parseInt(amt), pact_score: parseFloat(pact) }),
+      body: JSON.stringify({
+        project_id: pid,
+        amount_cct: parseInt(amt, 10),
+        pact_score: parseFloat(pact),
+        wallet_address: wallet
+      }),
     });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    blockHeight++;
-    const el = document.getElementById('chain-height');
-    if (el) el.textContent = blockHeight.toLocaleString();
     toast(`${data.message}`);
-    addBlock();
+    await renderChain();
     loadProjects(); // refresh project token count
   } catch (e) {
-    // Fallback if backend offline
-    blockHeight++;
-    const el = document.getElementById('chain-height');
-    if (el) el.textContent = blockHeight.toLocaleString();
-    toast(`Minted ${amt} CCT for ${proj} — PACT: ${pact} — Block #${blockHeight}`);
-    addBlock();
+    toast(`Mint failed: ${e.message}`);
   }
 }
 
@@ -603,10 +636,12 @@ function initUI() {
 
 
   // Blockchain
-  const btnAddBlock = document.getElementById('btn-add-block');
-  if (btnAddBlock) btnAddBlock.addEventListener('click', addBlock);
+  const btnRefreshChain = document.getElementById('btn-refresh-chain');
+  if (btnRefreshChain) btnRefreshChain.addEventListener('click', renderChain);
   const btnMint = document.getElementById('btn-mint-token');
   if (btnMint) btnMint.addEventListener('click', mintToken);
+  pollChainStatus();
+  setInterval(pollChainStatus, 10000);
 
   // Trading
   const btnTradeBuy  = document.getElementById('trade-buy');

@@ -4,6 +4,23 @@ if (!user) throw new Error('unauthorized');
 document.getElementById('nav-user').textContent = `${user.full_name} · Landowner`;
 
 let map, drawControl, drawnLayer, parcelLayer = null;
+const ANALYSIS_STORAGE_KEY = 'carbonchain_land_analysis_results';
+let storedAnalysisResults = {};
+try {
+  storedAnalysisResults = JSON.parse(
+    localStorage.getItem(ANALYSIS_STORAGE_KEY) || '{}'
+  );
+} catch {
+  localStorage.removeItem(ANALYSIS_STORAGE_KEY);
+}
+const analysisResults = new Map(Object.entries(storedAnalysisResults));
+
+function saveAnalysisResults() {
+  localStorage.setItem(
+    ANALYSIS_STORAGE_KEY,
+    JSON.stringify(Object.fromEntries(analysisResults))
+  );
+}
 
 function initMap() {
   if (map) return;
@@ -51,12 +68,16 @@ function updateBoundaryPreview(layer) {
   const geo = layer.toGeoJSON().geometry;
   const coords = geo.coordinates[0];
   let area = 0;
+  const earthRadius = 6378137;
   for (let i = 0; i < coords.length - 1; i++) {
     const [lon1, lat1] = coords[i];
     const [lon2, lat2] = coords[i + 1];
-    area += (lon2 - lon1) * (lat2 + lat1);
+    const lonDelta = (lon2 - lon1) * Math.PI / 180;
+    const lat1Radians = lat1 * Math.PI / 180;
+    const lat2Radians = lat2 * Math.PI / 180;
+    area += lonDelta * (2 + Math.sin(lat1Radians) + Math.sin(lat2Radians));
   }
-  area = Math.abs(area) * 6378137 * 6378137 / 2;
+  area = Math.abs(area) * earthRadius * earthRadius / 2;
   const areaHa = (area / 10000).toFixed(4);
   let cLat = 0, cLon = 0;
   coords.slice(0, -1).forEach(c => { cLon += c[0]; cLat += c[1]; });
@@ -112,10 +133,11 @@ document.getElementById('btn-register-land').addEventListener('click', async () 
     if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail));
 
     toast(`Land registered — ${data.area_ha} ha computed from boundary`);
-    document.getElementById('stat-area').textContent = `${data.area_ha} ha (confirmed)`;
+    clearBoundary();
+    document.getElementById('stat-boundary').textContent = 'Submitted ✓';
+    document.getElementById('stat-area').textContent = `${data.area_ha} ha (server confirmed)`;
     document.getElementById('stat-lat').textContent = data.centroid_lat;
     document.getElementById('stat-lon').textContent = data.centroid_lon;
-    clearBoundary();
     loadMyLand();
   } catch (e) {
     toast(e.message);
@@ -152,9 +174,16 @@ async function loadMyLand() {
       </div>
       ${p.admin_notes ? `<div style="font-size:11px;color:var(--amber);margin-top:6px;">Admin: ${p.admin_notes}</div>` : ''}
       <button class="btn btn-green" style="margin-top:12px;" onclick="analyzeLand(${p.id})">Analyze Carbon Potential</button>
-      <div id="analysis-${p.id}" class="result-box" style="display:none;margin-top:10px;"></div>
+      <div id="analysis-${p.id}" class="result-box" style="display:${analysisResults.has(String(p.id)) ? 'block' : 'none'};margin-top:10px;"></div>
     </div>
   `).join('');
+
+  analysisResults.forEach((result, parcelId) => {
+    const resultEl = document.getElementById(`analysis-${parcelId}`);
+    if (!resultEl) return;
+    resultEl.style.display = 'block';
+    resultEl.textContent = result;
+  });
 
   const verified = parcels.filter(p => p.verification_status === 'VERIFIED');
   select.innerHTML = verified.length
@@ -164,29 +193,40 @@ async function loadMyLand() {
 
 window.analyzeLand = async (parcelId) => {
   const el = document.getElementById(`analysis-${parcelId}`);
+  if (!el) return;
   el.style.display = 'block';
   el.textContent = 'Running satellite analysis on registered boundary...';
   try {
     const res = await apiFetch(`/landowner/land/${parcelId}/analyze`, { method: 'POST' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Analysis failed');
-    const cp = data.credit_potential;
+    const cp = data.credit_potential || {};
     const bl = data.baseline_assessment || cp.baseline_assessment || {};
     const sat = data.satellite_analysis || {};
     const ndviCh = sat.ndvi_change || {};
-    el.textContent = [
+    const result = [
       `Verification: ${data.verification_status}`,
       `Computed area: ${data.computed_area_ha} ha`,
       `NDVI: ${sat.ndvi_mean ?? 'N/A'} · AGBD source: ${sat.agbd_source ?? 'N/A'}`,
       sat.model_name ? `Model: ${sat.model_name} ${sat.model_version || ''}` : '',
       sat.mean_agbd_mg_ha != null ? `Mean AGBD: ${sat.mean_agbd_mg_ha} Mg/ha` : '',
       ndviCh.available ? `NDVI trend (${ndviCh.lookback_months}mo): ${ndviCh.vegetation_trend} (Δ ${ndviCh.ndvi_delta})` : '',
-      `Annual potential: ${cp.estimated_annual_removal_tco2e.min}–${cp.estimated_annual_removal_tco2e.max} tCO₂e/yr`,
+      cp.estimated_annual_removal_tco2e
+        ? `Annual potential: ${cp.estimated_annual_removal_tco2e.min}–${cp.estimated_annual_removal_tco2e.max} tCO₂e/yr`
+        : 'Annual potential: unavailable',
       bl.net_creditable_annual_tco2e ? `Net creditable (after baseline/leakage/buffer): ${bl.net_creditable_annual_tco2e.min}–${bl.net_creditable_annual_tco2e.max} tCO₂e/yr` : '',
       `Additionality score: ${bl.additionality_score_pct ?? '—'}%`,
-      '', cp.disclaimer,
+      '', cp.disclaimer || data.disclaimer || 'Preliminary estimate — not verified carbon credits.',
     ].filter(Boolean).join('\n');
-  } catch (e) { el.textContent = e.message; }
+    analysisResults.set(String(parcelId), result);
+    saveAnalysisResults();
+    el.textContent = result;
+  } catch (e) {
+    const result = e.message || 'Analysis failed';
+    analysisResults.set(String(parcelId), result);
+    saveAnalysisResults();
+    el.textContent = result;
+  }
 };
 
 async function loadKYC() {
@@ -404,6 +444,8 @@ async function loadContracts() {
         <span class="payment-badge ${c.payment_status}">${c.payment_status}</span>
         ${c.payment_reference ? ' · Ref: ' + c.payment_reference : ''}
       </div>
+      <button class="btn btn-outline" style="margin-top:10px;" onclick="loadLeaseTimeline(${c.id}, 'lease-timeline-${c.id}')">View blockchain audit</button>
+      <div id="lease-timeline-${c.id}" style="font-size:11px;margin-top:8px;"></div>
       <div style="display:flex;gap:8px;margin-top:12px;">
         ${!c.landowner_signed ? '<button class="btn btn-green" onclick="signContract(' + c.id + ')">✍ Sign Contract</button>' : ''}
         ${c.has_pdf ? '<a href="' + BACKEND + '/api/landowner/contracts/' + c.id + '/pdf" target="_blank" class="btn btn-outline">📄 Download PDF</a>' : ''}
