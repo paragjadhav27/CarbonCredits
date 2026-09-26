@@ -1,3 +1,8 @@
+/**
+ * Public dashboard (index.html). Every figure shown here comes from the backend;
+ * when it is unreachable the page shows "—" and says so instead of inventing data.
+ * Relies on config.js, auth.js (toast, CSRF_HEADERS) and ui.js (html``, formatting).
+ */
 const API = window.API;
 const BACKEND = window.BACKEND || API.replace(/\/api$/, '');
 
@@ -17,170 +22,156 @@ function showPage(pageId, event) {
     if (tab) tab.classList.add('active');
   }
 
-  // Load real data when switching tabs
   if (pageId === 'dashboard') {
     loadDashboard();
-    startDashboardRefresh();  // Auto-refresh every 30s
+    startDashboardRefresh();
   } else {
-    stopDashboardRefresh();   // Stop refresh when leaving
+    stopDashboardRefresh();
   }
-  
+
   if (pageId === 'projects')   loadProjects();
   if (pageId === 'satellite')  loadSatellitePage();
-  if (pageId === 'trading')    loadTrades();
-  if (pageId === 'blockchain') renderChain();
+  if (pageId === 'trading')    loadTradingPage();
+  if (pageId === 'blockchain') loadBlockchainPage();
 }
 
-//  TOAST
+//  API HELPERS
 
-function toast(msg) {
-  const t = document.getElementById('toast');
-  if (!t) return;
-  t.textContent = '// ' + msg;
-  t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 3000);
+/** GET JSON from the public API; throws on network or HTTP errors. */
+async function getJson(path, timeoutMs = 8000) {
+  const res = await fetch(`${API}${path}`, { credentials: 'include', signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
 
-//  CHARTS
-
-Chart.defaults.color = '#4a6152';
-Chart.defaults.borderColor = 'rgba(34,197,94,0.08)';
-
-function makeLineChart(id, labels, datasets) {
-  const ctx = document.getElementById(id);
-  if (!ctx) return;
-  new Chart(ctx, {
-    type: 'line',
-    data: { labels, datasets },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { grid: { color: 'rgba(34,197,94,0.05)' }, ticks: { font: { family: 'DM Mono', size: 9 }, color: '#4a6152' } },
-        y: { grid: { color: 'rgba(34,197,94,0.05)' }, ticks: { font: { family: 'DM Mono', size: 9 }, color: '#4a6152' } }
-      },
-      elements: { point: { radius: 0, hoverRadius: 4 }, line: { tension: 0.4 } }
-    }
-  });
+/**
+ * POST JSON using the visitor's session cookie if they are signed in. Returns the
+ * parsed body, or throws with a message that explains sign-in requirements.
+ */
+async function postJson(path, body, signInHint) {
+  let res;
+  try {
+    res = await fetch(`${API}${path}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(backendUnreachableMessage());
+  }
+  let data = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (res.status === 401) throw new Error(signInHint || 'Please sign in first.');
+  if (res.status === 403) throw new Error(signInHint || apiErrorMessage(data, 'Not allowed for your account.'));
+  if (!res.ok) throw new Error(apiErrorMessage(data, `Request failed (${res.status})`));
+  return data;
 }
 
-const days    = Array.from({ length: 30 }, (_, i) => `D${i + 1}`);
-const genData = (base, noise) => days.map(() => base + (Math.random() - 0.4) * noise);
-
-function initCharts() {
-  makeLineChart('chart-issuance', days, [
-    { data: genData(80000, 30000), borderColor: '#22c55e', backgroundColor: 'rgba(34,197,94,0.08)', fill: true, borderWidth: 1.5 },
-    { data: genData(30000, 15000), borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.06)', fill: true, borderWidth: 1.5 }
-  ]);
-  makeLineChart('chart-price', days, [
-    { data: genData(1180, 80), borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.08)', fill: true, borderWidth: 1.5 }
-  ]);
-}
-
-
-//  ILLUSTRATIVE FEED (dashboard)
-
-const feedItems = [
-  ['green', 'Sanjay Gandhi NP — 1,200 tCO₂ batch verified',     '// NDVI scan complete'],
-  ['blue',  'Thane Mangroves CCT retired by Tata Chemicals',      '// 200 CCT offset'],
-  ['amber', 'Aarey Colony — AI evaluation queued',                '// Pending scan data'],
-  ['green', 'New project registered — Ulhas River Wetland',       '// Mumbai/Thane region'],
-  ['red',   'Anomaly detected — Powai baseline mismatch',         '// Manual review'],
-  ['blue',  'DEX pool rebalanced — 5,000 CCT added',              '// Pool B liquidity'],
-  ['green', 'PACT score updated — Thane Creek Mangroves: 84.1',  '// Annual review complete']
-];
-let feedIdx = 0;
-
-setInterval(() => {
-  const feed = document.getElementById('live-feed');
-  if (!feed) return;
-  const item = feedItems[feedIdx % feedItems.length];
-  feedIdx++;
-  const el = document.createElement('div');
-  el.className = 'feed-item';
-  el.innerHTML = `<div class="feed-dot ${item[0]}"></div><div class="feed-text">${item[1]} <span>${item[2]}</span></div><div class="feed-time">now</div>`;
-  feed.insertBefore(el, feed.firstChild);
-  if (feed.children.length > 8) feed.removeChild(feed.lastChild);
-}, 5000);
-
-//  DASHBOARD — real data from backend (DYNAMIC)
-
-let dashboardRefreshInterval = null;
-
-// Fallback data is explicitly marked as illustrative in the dashboard UI.
-const DASHBOARD_FALLBACK = {
-  total_credits_cct: 185200,
-  total_volume_inr: 229648000,
-  total_projects: 6,
-  avg_ndvi_region: 0.62,
-  cct_price_inr: 1240,
-  credits_pending: 12500,
-  status_msg: 'Using cached data'
+const setText = (id, value) => {
+  const el = document.getElementById(id);
+  if (el) el.textContent = value;
 };
 
+function compact(n) {
+  if (n == null) return '—';
+  if (n >= 1e7) return `${(n / 1e7).toFixed(1)}Cr`;
+  if (n >= 1e5) return `${(n / 1e5).toFixed(1)}L`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return fmtNum(n, 0);
+}
+
+function timeAgo(iso) {
+  const d = new Date(iso);
+  const s = Math.round((Date.now() - d.getTime()) / 1000);
+  if (Number.isNaN(s)) return '';
+  if (s < 60) return 'now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+//  DASHBOARD
+
+let dashboardRefreshInterval = null;
+let dashboardData = null;
+
 async function loadDashboard() {
-  const loader = document.getElementById('dashboard-loader');
-  if (loader) loader.style.display = 'flex';
-  
+  const status = document.getElementById('dashboard-status');
   try {
-    const res  = await fetch(`${API}/dashboard`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-
-    // Update with real data
-    updateDashboardUI(data);
-    if (loader) loader.style.display = 'none';
-    toast('Dashboard data refreshed');
-  } catch (e) {
-    console.warn('Backend offline — using cached data', e);
-    // Use fallback data
-    updateDashboardUI(DASHBOARD_FALLBACK);
-    if (loader) loader.style.display = 'none';
-    toast('Backend offline — showing cached dashboard data');
-  }
-}
-
-function updateDashboardUI(data) {
-  // Hero stats - with fade animation
-  const statVals = document.querySelectorAll('.hero-stat-val');
-  const updates = [
-    (data.total_credits_cct / 1000).toFixed(1) + 'K',
-    '₹' + Math.round(data.total_volume_inr / 1e7) + 'Cr',
-    data.total_projects.toString(),
-    (data.avg_ndvi_region || 0.62).toFixed(2)
-  ];
-  
-  statVals.forEach((el, i) => {
-    if (el && updates[i]) {
-      el.style.opacity = '0.5';
-      el.textContent = updates[i];
-      setTimeout(() => {
-        el.style.transition = 'opacity 0.3s ease';
-        el.style.opacity = '1';
-      }, 50);
+    dashboardData = await getJson('/dashboard', 5000);
+    renderDashboard(dashboardData);
+    if (status) {
+      status.textContent = `Live · updated ${new Date().toLocaleTimeString('en-IN')}`;
+      status.classList.remove('offline');
     }
-  });
-
-  // Metric cards
-  const metricVals = document.querySelectorAll('.metric-val');
-  if (metricVals[0]) metricVals[0].textContent = data.total_credits_cct.toLocaleString('en-IN') + ' CCT';
-  if (metricVals[1]) metricVals[1].textContent = '₹' + data.cct_price_inr.toLocaleString('en-IN');
-  
-  // Additional metrics if available
-  if (data.credits_pending) {
-    const pendingEl = document.getElementById('credits-pending');
-    if (pendingEl) pendingEl.textContent = data.credits_pending.toLocaleString('en-IN') + ' CCT';
-  }
-  if (data.status_msg) {
-    const statusEl = document.getElementById('dashboard-status');
-    if (statusEl) statusEl.textContent = data.status_msg;
+  } catch (e) {
+    console.warn('Dashboard unavailable', e);
+    if (status) {
+      status.textContent = 'Server unreachable. Figures will appear when it is back.';
+      status.classList.add('offline');
+    }
   }
 }
 
-// Auto-refresh dashboard every 30 seconds when on dashboard tab
+function renderDashboard(d) {
+  setText('hs-projects', fmtNum(d.total_projects, 0));
+  setText('hs-issued', compact(d.issued_tco2e));
+  setText('hs-retired', compact(d.retired_tco2e));
+  setText('hs-ndvi', d.avg_ndvi_region != null ? d.avg_ndvi_region.toFixed(2) : '—');
+  setText('m-minted', compact(d.total_credits_cct));
+  setText('m-trades', fmtNum(d.total_trades, 0));
+  setText('m-volume', `${fmtINR(d.total_volume_inr)} total volume`);
+  setText('m-listings', fmtNum(d.active_listings, 0));
+  setText('m-price', fmtINR(d.cct_price_inr));
+
+  const dot = { trade: 'blue', mint: 'green', issuance: 'green', retirement: 'amber' };
+  const label = { trade: 'Trade', mint: 'Mint', issuance: 'Issuance', retirement: 'Retirement' };
+  setHTML('live-feed', d.recent_activity.length
+    ? d.recent_activity.map(e => html`
+      <div class="feed-item">
+        <div class="feed-dot ${dot[e.kind] || 'green'}"></div>
+        <div class="feed-text">${e.text} <span>// ${label[e.kind] || e.kind}</span></div>
+        <div class="feed-time">${timeAgo(e.at)}</div>
+      </div>`)
+    : html`<div class="feed-item"><div class="feed-dot amber"></div><div class="feed-text">No activity recorded yet</div></div>`);
+
+  const stages = [
+    ['SUBMITTED', 'Submitted', 'blue'],
+    ['UNDER_VERIFICATION', 'Under verification', 'amber'],
+    ['VERIFIED', 'Verified', 'green'],
+    ['ISSUED', 'Issued', 'green'],
+    ['REJECTED', 'Rejected', 'amber'],
+  ];
+  const pipe = d.issuance_pipeline || {};
+  const maxPipe = Math.max(1, ...Object.values(pipe));
+  setHTML('issuance-pipeline', html`
+    ${stages.map(([key, name, color]) => html`
+      <div class="pipeline-row">
+        <span>${name}</span>
+        <div class="progress-bar"><div class="progress-fill ${color}" style="width:${Math.round(((pipe[key] || 0) / maxPipe) * 100)}%"></div></div>
+        <span>${pipe[key] || 0}</span>
+      </div>`)}
+    <div class="card-sub" style="margin-top:10px;">${fmtNum(d.issued_tco2e, 0)} tCO₂e issued · ${fmtNum(d.retired_tco2e, 0)} tCO₂e retired</div>`);
+
+  const types = Object.entries(d.projects_by_type || {}).sort((a, b) => b[1] - a[1]);
+  const totalTypes = types.reduce((s, [, n]) => s + n, 0) || 1;
+  const colors = ['green', 'blue', 'amber'];
+  setHTML('project-mix', types.length
+    ? types.map(([type, n], i) => {
+      const pct = Math.round((n / totalTypes) * 100);
+      return html`
+        <div class="mix-row">
+          <div class="mix-head"><span>${type || 'Unspecified'}</span><span>${n} · ${pct}%</span></div>
+          <div class="progress-bar"><div class="progress-fill ${colors[i % colors.length]}" style="width:${pct}%"></div></div>
+        </div>`;
+    })
+    : html`<div class="card-sub">No projects yet</div>`);
+}
+
 function startDashboardRefresh() {
   if (dashboardRefreshInterval) clearInterval(dashboardRefreshInterval);
-  dashboardRefreshInterval = setInterval(() => loadDashboard(), 30000);
+  dashboardRefreshInterval = setInterval(loadDashboard, 30000);
 }
 
 function stopDashboardRefresh() {
@@ -190,497 +181,325 @@ function stopDashboardRefresh() {
   }
 }
 
-//  WEATHER — live from Open-Meteo via backend
+//  SATELLITE PAGE — NASA MODIS NDVI from the backend
 
-async function loadWeather() {
+async function loadSatellitePage() {
   try {
-    const res  = await fetch(`${API}/weather/mumbai`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const c    = data.current;
-    const msg = `Mumbai Live: ${c.temperature_c}°C · Rain: ${c.precipitation_mm}mm · Wind: ${c.windspeed_kmh} km/h`;
-    toast(msg);
-    
-    // Update weather widget if it exists
-    const weatherEl = document.getElementById('dashboard-weather');
-    if (weatherEl) {
-      weatherEl.innerHTML = `<span style="font-family:var(--mono);font-size:11px;">🌡️ ${c.temperature_c}°C</span>`;
+    const data = await getJson('/ndvi/mumbai');
+    const zones = data.zones || [];
+    const measured = zones.filter(z => z.ndvi != null);
+    const avg = measured.length ? measured.reduce((s, z) => s + z.ndvi, 0) / measured.length : null;
+    const latest = measured.map(z => z.recorded_at).filter(Boolean).sort().pop();
+    setText('sat-zones', `${measured.length} / ${zones.length}`);
+    setText('sat-avg', avg != null ? avg.toFixed(2) : '—');
+    setText('sat-updated', latest ? new Date(latest).toLocaleDateString('en-IN', { dateStyle: 'medium' }) : '—');
+    const tone = { EXCELLENT: 'green', GOOD: 'green', MODERATE: 'amber', POOR: 'amber' };
+    setHTML('sat-grid', zones.length
+      ? zones.sort((a, b) => (b.ndvi ?? -1) - (a.ndvi ?? -1)).map(z => html`
+        <div class="ndvi-zone">
+          <span class="name">${z.name}</span>
+          <span class="val">${z.ndvi != null ? `${z.ndvi.toFixed(2)} · ${humanize(z.health)}` : 'Not measured yet'}</span>
+          <div class="progress-bar"><div class="progress-fill ${tone[z.health] || 'blue'}" style="width:${Math.round((z.ndvi || 0) * 100)}%"></div></div>
+        </div>`)
+      : html`<div class="card-sub">No NDVI zones recorded yet.</div>`);
+  } catch {
+    setHTML('sat-grid', html`<div class="card-sub">NDVI data unavailable. Is the server running?</div>`);
+  }
+}
+
+async function runSatelliteScan(e) {
+  await withBusy(e.currentTarget, 'Fetching from NASA', async () => {
+    try {
+      const data = await postJson('/ndvi/refresh', undefined, 'Refreshing NDVI requires an admin sign-in.');
+      toast(data.message || 'NDVI refreshed', 'success');
+      loadSatellitePage();
+    } catch (err) {
+      toast(err.message, 'error');
     }
-  } catch (e) {
-    console.warn('Weather API unavailable', e);
-    // Use fallback weather
-    const fallbackWeather = { temperature_c: 28, precipitation_mm: 2, windspeed_kmh: 12 };
-    const msg = `Mumbai (cached): ${fallbackWeather.temperature_c}°C · Rain: ${fallbackWeather.precipitation_mm}mm · Wind: ${fallbackWeather.windspeed_kmh} km/h`;
-    toast(msg);
-  }
-}
-
-
-//  SATELLITE PAGE — real NDVI from backend
-
-/*async function loadSatellitePage() {
-  await loadNdviData();
-}*/
-
-async function runSatelliteScan() {
-  toast('Fetching real NDVI from NASA MODIS — this can take 10-20s...');
-  try {
-    const res = await fetch(`${API}/ndvi/refresh`, { method: 'POST' });
-    const data = await res.json();
-    toast(data.message);
-  } catch (e) {
-    toast('MODIS refresh failed — network or NASA endpoint issue');
-  }
-  loadNdviData();
-}
-
-async function loadNdviData() {
-  const grid = document.getElementById('sat-grid');
-  if (!grid) return;
-  grid.innerHTML = ''; // clear old content so we always refresh
-
-  try {
-    const res  = await fetch(`${API}/ndvi/mumbai`);
-    const data = await res.json();
-
-    data.zones.forEach(z => {
-      const colorMap = { EXCELLENT: '#22c55e', GOOD: '#22c55e', MODERATE: '#f59e0b', POOR: '#f87171' };
-      const color    = colorMap[z.health] || '#38bdf8';
-      const g        = Math.floor(z.ndvi * 80 + 20);
-      const r        = Math.floor((1 - z.ndvi) * 60);
-
-      const div      = document.createElement('div');
-      div.className  = 'sat-img';
-      div.onclick    = () => toast(`${z.name} — NDVI: ${z.ndvi} — ${z.health}`);
-      div.innerHTML  = `
-        <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-          ${Array.from({ length: 200 }, () =>
-            `<circle cx="${Math.random()*100}" cy="${Math.random()*100}"
-             r="${Math.random()*2+0.5}"
-             fill="rgb(${r},${g},${Math.floor(Math.random()*40)})"
-             opacity="${Math.random()*0.8+0.2}"/>`
-          ).join('')}
-          <rect x="0" y="0" width="100" height="100" fill="none"
-            stroke="${color}" stroke-width="0.5" opacity="0.3"/>
-        </svg>
-        <div class="sat-label">${z.name.split(' ').slice(0, 3).join(' ')}</div>
-        <div class="sat-score">
-          <span class="badge badge-green" style="font-size:9px;">NDVI ${z.ndvi}</span>
-        </div>`;
-      grid.appendChild(div);
-    });
-
-    toast(`Loaded ${data.zones.length} real NDVI zones — NASA MODIS data`);
-  } catch (e) {
-    console.warn('NDVI API unavailable, using static data');
-    renderSatGridStatic(); // fallback
-  }
-}
-
-// Fallback static satellite grid (original code)
-function renderSatGridStatic() {
-  const grid = document.getElementById('sat-grid');
-  if (!grid) return;
-  const sats = [
-    { name: 'SGNP Borivali',  ndvi: 0.71, color: '#22c55e' },
-    { name: 'Aarey Colony',   ndvi: 0.58, color: '#22c55e' },
-    { name: 'Thane Mangroves',ndvi: 0.64, color: '#22c55e' },
-    { name: 'Powai Lake',     ndvi: 0.39, color: '#f59e0b' },
-    { name: 'Yeoor Hills',    ndvi: 0.67, color: '#22c55e' },
-    { name: 'Ulhas Wetlands', ndvi: 0.44, color: '#f59e0b' }
-  ];
-  sats.forEach(s => {
-    const g   = Math.floor(s.ndvi * 80 + 20);
-    const r   = Math.floor((1 - s.ndvi) * 60);
-    const div = document.createElement('div');
-    div.className = 'sat-img';
-    div.onclick   = () => toast(`${s.name} — NDVI: ${s.ndvi} — Biomass scan complete`);
-    div.innerHTML = `
-      <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-        ${Array.from({ length: 200 }, () =>
-          `<circle cx="${Math.random()*100}" cy="${Math.random()*100}"
-           r="${Math.random()*2+0.5}" fill="rgb(${r},${g},${Math.floor(Math.random()*40)})"
-           opacity="${Math.random()*0.8+0.2}"/>`
-        ).join('')}
-        <rect x="0" y="0" width="100" height="100" fill="none" stroke="${s.color}" stroke-width="0.5" opacity="0.3"/>
-      </svg>
-      <div class="sat-label">${s.name}</div>
-      <div class="sat-score"><span class="badge badge-green" style="font-size:9px;">NDVI ${s.ndvi}</span></div>`;
-    grid.appendChild(div);
   });
 }
 
-function runSatelliteScan() {
-  toast('New satellite scan queued — Sentinel-2 tasked for Mumbai/Thane project areas');
-  setTimeout(() => loadNdviData(), 1500);
-}
+//  PROJECTS
 
-//  PROJECTS — real data from backend DB
+let projectsCache = [];
 
 async function loadProjects() {
   try {
-    const res      = await fetch(`${API}/projects`);
-    const projects = await res.json();
-    const table    = document.getElementById('projects-table');
-    if (!table) return;
-
-    table.innerHTML = '';
-    projects.forEach(p => {
-      const badgeMap = { ACTIVE:'green', PENDING:'blue', REVIEW:'amber', REJECTED:'red', EVALUATING:'amber' };
-      const color    = badgeMap[p.status] || 'blue';
-      const row      = document.createElement('tr');
-      row.innerHTML  = `
-        <td>${p.name}
-          <div class="mono">${p.location}${p.osm_id ? ' · OSM#' + p.osm_id : ''}</div>
-        </td>
+    projectsCache = await getJson('/projects');
+  } catch {
+    setHTML('projects-table', html`<tr><td colspan="7" class="card-sub">Projects unavailable. Is the server running?</td></tr>`);
+    return;
+  }
+  const badge = { ACTIVE: 'green', PENDING: 'blue', REVIEW: 'amber', REJECTED: 'red', EVALUATING: 'amber' };
+  setHTML('projects-table', projectsCache.length
+    ? projectsCache.map(p => html`
+      <tr>
+        <td>${p.name}<div class="mono">${p.location || ''}${p.osm_id ? ` · OSM #${p.osm_id}` : ''}</div></td>
         <td>${p.type}</td>
-        <td>${p.location}</td>
-        <td>${p.area_ha ? Number(p.area_ha).toLocaleString() + ' ha' : '—'}</td>
-        <td>${p.claimed_co2 ? parseInt(p.claimed_co2).toLocaleString() : '—'}</td>
+        <td>${p.area_ha ? `${fmtNum(p.area_ha)} ha` : '—'}</td>
+        <td>${p.claimed_co2 ? fmtNum(p.claimed_co2, 0) : '—'}</td>
         <td style="color:var(--green);font-family:var(--mono);">${p.pact_score ?? '—'}</td>
-        <td style="font-family:var(--mono);">${p.tokens_issued ? p.tokens_issued.toLocaleString() : '0'}</td>
-        <td><span class="badge badge-${color}">${p.status}</span></td>`;
-      row.onclick = () => toast(`${p.name} · ${p.area_ha} ha · Status: ${p.status}`);
-      table.appendChild(row);
-    });
-
-    toast(`Loaded ${projects.length} real Mumbai/Thane projects from database`);
-  } catch (e) {
-    console.warn('Projects API unavailable');
-    toast('Backend offline — showing cached data');
-  }
+        <td style="font-family:var(--mono);">${fmtNum(p.tokens_issued || 0, 0)}</td>
+        <td><span class="badge badge-${badge[p.status] || 'blue'}">${p.status}</span></td>
+      </tr>`)
+    : html`<tr><td colspan="7" class="card-sub">No projects registered yet</td></tr>`);
 }
 
-function showAddProject() {
+function toggleAddProject(show) {
   const f = document.getElementById('add-project-form');
-  if (!f) return;
-  f.style.display = f.style.display === 'none' ? 'block' : 'none';
+  if (f) f.hidden = show === undefined ? !f.hidden : !show;
 }
 
-async function registerProject() {
-  const name = document.getElementById('new-proj-name')?.value;
-  const type = document.getElementById('new-proj-type')?.value;
-  const loc  = document.getElementById('new-proj-loc')?.value;
-  const area = document.getElementById('new-proj-area')?.value;
-  const co2  = document.getElementById('new-proj-co2')?.value;
-
-  if (!name || !loc || !area || !co2) { toast('Please fill all required fields'); return; }
-
-  try {
-    const res  = await fetch(`${API}/projects`, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name,
-        type,
-        location:    loc,
-        area_ha:     parseFloat(area),
-        claimed_co2: parseFloat(co2),
-      }),
-    });
-    const data = await res.json();
-    toast(`"${data.project.name}" saved to database!`);
-    document.getElementById('add-project-form').style.display = 'none';
-    // Clear fields
-    ['new-proj-name','new-proj-loc','new-proj-area','new-proj-co2','new-proj-org']
-      .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-    loadProjects(); // refresh table with new real entry
-  } catch (e) {
-    toast('Backend offline — could not save project');
-  }
+async function registerProject(e) {
+  const val = id => document.getElementById(id)?.value.trim();
+  const name = val('new-proj-name');
+  const loc = val('new-proj-loc');
+  const area = parseFloat(val('new-proj-area'));
+  const co2 = parseFloat(val('new-proj-co2'));
+  if (!name || !loc || !area || !co2) return toast('Fill in every field', 'error');
+  await withBusy(e.currentTarget, 'Saving', async () => {
+    try {
+      const data = await postJson('/projects', {
+        name, type: val('new-proj-type'), location: loc, area_ha: area, claimed_co2: co2,
+      }, 'Registering projects requires an admin sign-in.');
+      toast(`"${data.project.name}" registered`, 'success');
+      document.querySelectorAll('#add-project-form input').forEach(i => { i.value = ''; });
+      toggleAddProject(false);
+      loadProjects();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
 }
 
 //  BLOCKCHAIN
 
-let chainsRendered = false;
-let chainEvents = [];
+const EVENT_TITLE = { CreditMinted: 'MINT', TradeRecorded: 'TRADE', CreditRetired: 'RETIRE' };
+
+async function loadBlockchainPage() {
+  pollChainStatus();
+  renderChain();
+  fillMintProjects();
+}
 
 async function renderChain() {
-  const chain    = document.getElementById('chain-display');
-  if (!chain) return;
-  chain.innerHTML = '<div class="card-sub">Loading chain events...</div>';
+  setHTML('chain-display', html`<div class="card-sub">Loading chain events…</div>`);
+  let events;
   try {
-    const response = await fetch(`${API}/blockchain/recent`, {
-      signal: AbortSignal.timeout(8000)
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    chainEvents = await response.json();
-  } catch (error) {
-    chainEvents = [];
-    chain.innerHTML = '<div class="card-sub">Blockchain unavailable — start the Hardhat node and refresh.</div>';
-    toast('Could not load blockchain events');
+    events = await getJson('/blockchain/recent');
+  } catch {
+    setHTML('chain-display', html`<div class="card-sub">Blockchain unavailable. Start the Hardhat node and refresh.</div>`);
+    setHTML('chain-feed', html`<div class="feed-item" style="border-radius:0;"><div class="feed-dot red"></div><div class="feed-text">Chain unreachable</div></div>`);
     return;
   }
-
-  chainsRendered = true;
-  chain.innerHTML = '';
-  if (!chainEvents.length) {
-    chain.innerHTML = '<div class="card-sub">No blockchain events recorded yet.</div>';
+  renderTokenStats();
+  renderChainFeed(events);
+  if (!events.length) {
+    setHTML('chain-display', html`<div class="card-sub">No blockchain events recorded yet.</div>`);
     return;
   }
-
-  const latestBlock = Math.max(...chainEvents.map(event => event.block_number));
-  const height = document.getElementById('chain-height');
-  if (height) height.textContent = latestBlock.toLocaleString();
-
-  chainEvents.forEach((event, i) => {
-    if (i > 0) {
-      const arrow       = document.createElement('div');
-      arrow.className   = 'block-arrow';
-      arrow.textContent = '←';
-      chain.appendChild(arrow);
-    }
-    const block = document.createElement('div');
-    block.className = 'block';
-    if (i === 0) block.style.borderColor = 'var(--green)';
-    const title = event.event_type === 'CreditMinted'
-      ? 'MINT'
-      : event.event_type === 'TradeRecorded'
-        ? 'TRADE'
-        : 'LEASE';
-    const amount = Number(event.amount || 0).toLocaleString();
+  setHTML('chain-display', events.map((event, i) => {
+    const title = EVENT_TITLE[event.event_type] || 'LEASE';
     const details = event.event_type === 'CreditMinted'
       ? `Project #${event.project_id} · PACT ${(event.pact_score_bps / 100).toFixed(2)}`
       : event.event_type === 'TradeRecorded'
-        ? `${event.trade_type} · ${event.trader}`
-        : `Contract #${event.contract_id} · ${event.milestone} · ${event.actor}`;
-    block.innerHTML = `
-      <div class="block-num">#${event.block_number}</div>
-      <div class="block-hash">${event.tx_hash}</div>
-      <div class="block-data">${title} ${amount} CCT<br>${details}<br>${event.timestamp}</div>`;
-    block.onclick = () => toast(`Block #${event.block_number} — Tx: ${event.tx_hash}`);
-    chain.appendChild(block);
-  });
+        ? `${event.trade_type} · ${shortHash(event.trader)}`
+        : event.event_type === 'CreditRetired'
+          ? `Retired for ${shortHash(event.by)}`
+          : `Contract #${event.contract_id} · ${event.milestone}`;
+    return html`${i > 0 ? html`<div class="block-arrow">←</div>` : ''}
+      <div class="block" ${i === 0 ? new SafeHtml('style="border-color:var(--green)"') : ''}>
+        <div class="block-num">#${event.block_number}</div>
+        <div class="block-hash">${copyable(event.tx_hash, shortHash(event.tx_hash))}</div>
+        <div class="block-data">${title} ${fmtNum(event.amount || 0, 0)} CCT<br>${details}<br>${event.timestamp}</div>
+      </div>`;
+  }));
+}
+
+async function renderTokenStats() {
+  try {
+    const data = await getJson('/blockchain/token');
+    setText('token-minted', fmtNum(data.total_minted, 0));
+    setText('token-circulating', fmtNum(data.circulating, 0));
+    setText('token-retired', fmtNum(data.retired, 0));
+    setText('chain-circulating', compact(data.circulating));
+  } catch {
+    ['token-minted', 'token-circulating', 'token-retired', 'chain-circulating'].forEach(id => setText(id, '—'));
+  }
+}
+
+function renderChainFeed(events) {
+  if (!events.length) {
+    setHTML('chain-feed', html`<div class="feed-item" style="border-radius:0;"><div class="feed-dot amber"></div><div class="feed-text">No on-chain activity yet</div></div>`);
+    return;
+  }
+  const dot = { CreditMinted: 'green', CreditRetired: 'blue', TradeRecorded: 'amber' };
+  setHTML('chain-feed', events.slice(0, 6).map(event => {
+    const amount = fmtNum(event.amount || 0, 0);
+    const text = event.event_type === 'CreditMinted'
+      ? `MINT ${amount} CCT → ${shortHash(event.to_address)}`
+      : event.event_type === 'CreditRetired'
+        ? `RETIRE ${amount} CCT · ${shortHash(event.by)}`
+        : event.event_type === 'TradeRecorded'
+          ? `${event.trade_type} ${amount} CCT · ${shortHash(event.trader)}`
+          : `LEASE #${event.contract_id} · ${event.milestone}`;
+    return html`<div class="feed-item" style="border-radius:0;">
+      <div class="feed-dot ${dot[event.event_type] || 'green'}"></div>
+      <div class="feed-text">${text} <span>// Block #${event.block_number}</span></div>
+    </div>`;
+  }));
 }
 
 function updateChainStatus(data) {
   const dot = document.getElementById('chain-status-dot');
   const label = document.getElementById('chain-status-label');
-  if (dot) dot.style.background = data.connected ? 'var(--green)' : 'var(--red)';
-  if (dot) dot.style.boxShadow = data.connected ? '0 0 8px var(--green)' : '0 0 8px var(--red)';
-  if (label) label.textContent = data.connected
-    ? `NETWORK LIVE · BLOCK ${data.latest_block}`
-    : 'NETWORK OFFLINE';
+  const color = data.connected ? 'var(--green)' : 'var(--red)';
+  if (dot) {
+    dot.style.background = color;
+    dot.style.boxShadow = `0 0 8px ${color}`;
+  }
+  if (label) label.textContent = data.connected ? `CHAIN LIVE · BLOCK ${data.latest_block}` : 'CHAIN OFFLINE';
+  setText('chain-height', data.connected ? fmtNum(data.latest_block, 0) : '—');
+  setText('chain-network', data.connected ? `Chain ID ${data.network}` : 'Offline');
 }
 
 async function pollChainStatus() {
   try {
-    const response = await fetch(`${API}/blockchain/status`, { signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    updateChainStatus(await response.json());
-  } catch (error) {
+    updateChainStatus(await getJson('/blockchain/status', 5000));
+  } catch {
     updateChainStatus({ connected: false });
   }
 }
 
-async function mintToken() {
-  const proj  = document.getElementById('mint-project')?.value;
-  const amt   = document.getElementById('mint-amount')?.value;
-  const pact  = document.getElementById('mint-pact')?.value;
-  const wallet = document.getElementById('mint-wallet')?.value.trim();
-  if (!proj || !amt || !pact || !wallet) { toast('Please fill all fields'); return; }
-
+async function fillMintProjects() {
+  const select = document.getElementById('mint-project');
+  if (!select) return;
   try {
-    // Find the matching project from DB
-    const projRes  = await fetch(`${API}/projects`);
-    const projects = await projRes.json();
-    const match    = projects.find(p => proj.toLowerCase().includes(p.name.split(' ')[0].toLowerCase()));
-    const pid      = match ? match.id : 1;
-
-    const res  = await fetch(`${API}/credits/mint`, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        project_id: pid,
-        amount_cct: parseInt(amt, 10),
-        pact_score: parseFloat(pact),
-        wallet_address: wallet
-      }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    toast(`${data.message}`);
-    await renderChain();
-    loadProjects(); // refresh project token count
-  } catch (e) {
-    toast(`Mint failed: ${e.message}`);
+    if (!projectsCache.length) projectsCache = await getJson('/projects');
+    setHTML(select, projectsCache.map(p => html`<option value="${p.id}">${p.name}</option>`));
+  } catch {
+    setHTML(select, html`<option value="">Projects unavailable</option>`);
   }
+}
+
+async function mintToken(e) {
+  const projectId = parseInt(document.getElementById('mint-project')?.value, 10);
+  const amount = parseInt(document.getElementById('mint-amount')?.value, 10);
+  const pact = parseFloat(document.getElementById('mint-pact')?.value);
+  const wallet = document.getElementById('mint-wallet')?.value.trim();
+  if (!projectId || !amount || Number.isNaN(pact) || !wallet) return toast('Fill in every field', 'error');
+  await withBusy(e.currentTarget, 'Minting', async () => {
+    try {
+      const data = await postJson('/credits/mint', {
+        project_id: projectId, amount_cct: amount, pact_score: pact, wallet_address: wallet,
+      }, 'Minting requires an admin sign-in.');
+      toast(data.message, 'success');
+      renderChain();
+      projectsCache = [];
+      loadProjects();
+    } catch (err) {
+      toast(`Mint failed: ${err.message}`, 'error');
+    }
+  });
 }
 
 //  TRADING
 
 let tradeType = 'BUY';
-let tradeData = { amount: 0, price: 0, total: 0 };
 
 function setTradeType(type) {
   tradeType = type;
-  document.querySelectorAll('.trade-type-btn').forEach(btn => btn.classList.remove('active'));
-  document.querySelector(`[data-trade-type="${type}"]`).classList.add('active');
+  document.querySelectorAll('.trade-type-btn').forEach(btn => {
+    const on = btn.dataset.tradeType === type;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on);
+  });
+}
+
+function tradeInputs() {
+  const amount = parseFloat(document.getElementById('trade-amount')?.value) || 0;
+  const price = parseFloat(document.getElementById('trade-price')?.value) || 0;
+  return { amount, price, subtotal: amount * price };
 }
 
 function updateTradeCalc() {
-  const amount = parseFloat(document.getElementById('trade-amount')?.value) || 0;
-  const price  = parseFloat(document.getElementById('trade-price')?.value) || 1240;
-  const total  = amount * price;
-  tradeData = { amount, price, total };
-  
-  const totalEl = document.getElementById('trade-total');
-  if (totalEl) totalEl.textContent = '₹' + total.toLocaleString('en-IN');
+  const { subtotal } = tradeInputs();
+  const fee = subtotal * 0.003;
+  setText('trade-subtotal', fmtINR(subtotal));
+  setText('trade-fee', fmtINR(fee));
+  setText('trade-total', fmtINR(subtotal + fee));
 }
 
-function executeTrade() {
-  const { amount, price, total } = tradeData;
-  if (!amount) { toast('Enter amount to trade'); return; }
-  fetch(`${API}/trades`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ trade_type: tradeType, amount_cct: Math.round(amount), price_inr: price }),
-  })
-    .then(r => r.json())
-    .then(data => {
-      if (data.id) {
-        toast(`${tradeType} order recorded: ${amount.toLocaleString()} CCT @ ₹${price.toLocaleString('en-IN')}`);
-        loadTrades();
-      } else {
-        toast(data.detail || 'Trade failed');
-      }
-    })
-    .catch(() => {
-      toast(`${tradeType} order: ${amount.toLocaleString()} CCT @ ₹${price.toLocaleString('en-IN')}/token — offline mode`);
-    });
-}
-
-async function loadTrades() {
-  const table = document.getElementById('trades-table');
-  if (!table) return;
-  try {
-    const res = await fetch(`${API}/trades`);
-    const trades = await res.json();
-    if (!trades.length) {
-      table.innerHTML = '<tr><td colspan="5" style="color:var(--text3);font-family:var(--mono);font-size:11px;">No trades yet</td></tr>';
-      return;
+async function executeTrade(e) {
+  const { amount, price } = tradeInputs();
+  if (!amount || !price) return toast('Enter an amount and price', 'error');
+  await withBusy(e.currentTarget, 'Recording', async () => {
+    try {
+      await postJson('/trades', { trade_type: tradeType, amount_cct: Math.round(amount), price_inr: price },
+        'Recording trades requires a company or admin sign-in.');
+      toast(`${tradeType} recorded: ${fmtNum(amount, 0)} CCT at ${fmtINR(price)}`, 'success');
+      loadTradingPage();
+    } catch (err) {
+      toast(err.message, 'error');
     }
-    table.innerHTML = trades.slice(0, 10).map(t => `
-      <tr>
-        <td style="font-family:var(--mono);font-size:11px;">${t.trade_type}</td>
-        <td style="font-family:var(--mono);font-size:11px;">${t.amount_cct?.toLocaleString()}</td>
-        <td style="font-family:var(--mono);font-size:11px;">₹${t.price_inr?.toLocaleString('en-IN')}</td>
-        <td style="font-family:var(--mono);font-size:11px;">₹${t.total_inr?.toLocaleString('en-IN')}</td>
-        <td style="font-family:var(--mono);font-size:10px;color:var(--text3);">${t.created_at ? new Date(t.created_at).toLocaleString() : '—'}</td>
-      </tr>`).join('');
+  });
+}
+
+async function loadTradingPage() {
+  updateTradeCalc();
+  try {
+    const d = dashboardData || await getJson('/dashboard');
+    setText('t-price', fmtINR(d.cct_price_inr));
+    setText('t-volume', `₹${compact(d.total_volume_inr)}`);
+    setText('t-count', fmtNum(d.total_trades, 0));
+    const priceInput = document.getElementById('trade-price');
+    if (priceInput && !priceInput.dataset.touched) priceInput.value = d.cct_price_inr;
+    updateTradeCalc();
+  } catch { /* cards keep their "—" placeholders */ }
+  try {
+    const trades = await getJson('/trades?limit=10');
+    setHTML('trades-table', trades.length
+      ? trades.map(t => html`<tr>
+          <td><span class="badge badge-${t.trade_type === 'BUY' ? 'green' : 'red'}">${t.trade_type}</span></td>
+          <td class="mono">${fmtNum(t.amount_cct, 0)}</td>
+          <td class="mono">${fmtINR(t.price_inr)}</td>
+          <td class="mono">${fmtINR(t.total_inr)}</td>
+          <td class="mono" style="color:var(--text3);">${fmtDate(t.traded_at)}</td>
+        </tr>`)
+      : html`<tr><td colspan="5" class="card-sub">No trades recorded yet</td></tr>`);
   } catch {
-    toast('Trade history loaded — DEX liquidity: 180,000 CCT');
+    setHTML('trades-table', html`<tr><td colspan="5" class="card-sub">Trades unavailable</td></tr>`);
   }
 }
 
-
-//  PROJECT EVALUATION DISPLAY
-
-function renderEvaluation(r, name, scoreColor, recColor) {
-  const result = document.getElementById('evaluation-result');
-  if (!result) return;
-  
-  result.innerHTML = `
-    <div style="background:var(--bg3);padding:16px;border-radius:6px;margin-bottom:16px;">
-      <div style="font-family:var(--mono);font-size:9px;color:var(--text3);">PACT SCORE</div>
-      <div style="font-family:var(--display);font-size:56px;color:${scoreColor};line-height:1;">${r.pact_score}</div>
-    </div>
-    <span class="badge badge-${recColor}" style="font-size:14px;padding:8px 16px;">${r.recommendation}</span>
-  </div>
-  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:16px;">
-    <div style="background:var(--bg3);padding:12px;border-radius:4px;">
-      <div style="font-family:var(--mono);font-size:10px;color:var(--text3);">ADDITIONALITY</div>
-      <div style="font-family:var(--display);font-size:28px;color:var(--green);">${r.additionality}</div>
-      <div class="progress-bar"><div class="progress-fill green" style="width:${r.additionality}%"></div></div>
-    </div>
-    <div style="background:var(--bg3);padding:12px;border-radius:4px;">
-      <div style="font-family:var(--mono);font-size:10px;color:var(--text3);">LEAKAGE RISK</div>
-      <div style="font-family:var(--display);font-size:28px;color:${r.leakage_risk > 40 ? 'var(--red)' : 'var(--amber)'};">${r.leakage_risk}</div>
-      <div class="progress-bar"><div class="progress-fill amber" style="width:${r.leakage_risk}%"></div></div>
-    </div>
-    <div style="background:var(--bg3);padding:12px;border-radius:4px;">
-      <div style="font-family:var(--mono);font-size:10px;color:var(--text3);">PERMANENCE</div>
-      <div style="font-family:var(--display);font-size:28px;color:var(--blue);">${r.permanence}</div>
-      <div class="progress-bar"><div class="progress-fill blue" style="width:${r.permanence}%"></div></div>
-    </div>
-  </div>
-  <div style="background:var(--bg3);padding:14px;border-radius:4px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;">
-    <div style="font-family:var(--mono);font-size:11px;color:var(--text3);">VERIFIED CO₂ (AI-ADJUSTED)</div>
-    <div style="font-family:var(--display);font-size:28px;color:var(--green);">${r.verified_co2.toLocaleString()} tCO₂</div>
-  </div>
-  <div style="margin-bottom:12px;">
-    <div style="font-family:var(--mono);font-size:10px;color:var(--text3);margin-bottom:8px;">KEY FINDINGS</div>
-    ${r.key_findings.map(f => `<div style="font-size:12px;color:var(--text2);padding:6px 0;border-bottom:1px solid var(--border);display:flex;gap:8px;"><span style="color:var(--green);">✓</span>${f}</div>`).join('')}
-  </div>
-  ${r.risk_flags && r.risk_flags.length > 0 ? `<div>
-    <div style="font-family:var(--mono);font-size:10px;color:var(--red);margin-bottom:8px;">RISK FLAGS</div>
-    ${r.risk_flags.map(f => `<div style="font-size:12px;color:var(--text2);padding:6px 0;display:flex;gap:8px;"><span style="color:var(--red);">⚠</span>${f}</div>`).join('')}
-  </div>` : ''}
-  <button class="btn btn-green btn-full" style="margin-top:16px;" onclick="toast('${name} submitted for blockchain registration')">
-    ${r.recommendation === 'APPROVE' ? '⬡ APPROVE & MINT TOKENS' : '📋 SUBMIT FOR MANUAL REVIEW'}
-  </button>`;
-}
-
-
-//  INIT — wire up all buttons
+//  INIT
 
 function initUI() {
-  // Nav tabs
   document.querySelectorAll('.nav-tab').forEach(tab => {
     tab.addEventListener('click', e => showPage(tab.dataset.page, e));
   });
 
-  // Satellite
-  const btnRunSat = document.getElementById('btn-run-satellite');
-  if (btnRunSat) btnRunSat.addEventListener('click', runSatelliteScan);
+  document.getElementById('btn-run-satellite')?.addEventListener('click', runSatelliteScan);
+  document.getElementById('btn-refresh-chain')?.addEventListener('click', renderChain);
+  document.getElementById('btn-mint-token')?.addEventListener('click', mintToken);
 
+  document.querySelectorAll('.trade-type-btn').forEach(btn =>
+    btn.addEventListener('click', () => setTradeType(btn.dataset.tradeType)));
+  document.getElementById('trade-amount')?.addEventListener('input', updateTradeCalc);
+  document.getElementById('trade-price')?.addEventListener('input', e => {
+    e.target.dataset.touched = '1';
+    updateTradeCalc();
+  });
+  document.getElementById('btn-trade-execute')?.addEventListener('click', executeTrade);
 
-  // Blockchain
-  const btnRefreshChain = document.getElementById('btn-refresh-chain');
-  if (btnRefreshChain) btnRefreshChain.addEventListener('click', renderChain);
-  const btnMint = document.getElementById('btn-mint-token');
-  if (btnMint) btnMint.addEventListener('click', mintToken);
+  document.getElementById('btn-show-add-project')?.addEventListener('click', () => toggleAddProject());
+  document.getElementById('btn-register-project')?.addEventListener('click', registerProject);
+  document.getElementById('btn-cancel-add-project')?.addEventListener('click', () => toggleAddProject(false));
+
   pollChainStatus();
-  setInterval(pollChainStatus, 10000);
-
-  // Trading
-  const btnTradeBuy  = document.getElementById('trade-buy');
-  const btnTradeSell = document.getElementById('trade-sell');
-  if (btnTradeBuy)  btnTradeBuy.addEventListener('click',  () => setTradeType('BUY'));
-  if (btnTradeSell) btnTradeSell.addEventListener('click', () => setTradeType('SELL'));
-  const tradeAmount = document.getElementById('trade-amount');
-  const tradePrice  = document.getElementById('trade-price');
-  if (tradeAmount) tradeAmount.addEventListener('input', updateTradeCalc);
-  if (tradePrice)  tradePrice.addEventListener('input',  updateTradeCalc);
-  const btnTradeExecute = document.getElementById('btn-trade-execute');
-  if (btnTradeExecute) btnTradeExecute.addEventListener('click', executeTrade);
-
-  // Projects
-  const btnShowAddProject = document.getElementById('btn-show-add-project');
-  if (btnShowAddProject) btnShowAddProject.addEventListener('click', showAddProject);
-  const btnRegisterProject = document.getElementById('btn-register-project');
-  if (btnRegisterProject) btnRegisterProject.addEventListener('click', registerProject);
-  const btnCancelAddProject = document.getElementById('btn-cancel-add-project');
-  if (btnCancelAddProject) btnCancelAddProject.addEventListener('click', () => {
-    const f = document.getElementById('add-project-form');
-    if (f) f.style.display = 'none';
-  });
-
-  // Additionality slider
-  const addRange = document.getElementById('proj-additionality');
-  if (addRange) addRange.addEventListener('input', e => {
-    const addVal = document.getElementById('add-val');
-    if (addVal) addVal.textContent = e.target.value;
-  });
-
-  // Init static UI
-  updateTradeCalc();
-  initCharts();
-
-  // Load real data on startup
+  setInterval(pollChainStatus, 15000);
   loadDashboard();
-  startDashboardRefresh();   // auto-refresh dashboard every 30s
-  loadWeather();             // also load live weather
+  startDashboardRefresh();
 }
 
 window.addEventListener('DOMContentLoaded', initUI);
@@ -720,35 +539,29 @@ function makeMarkerIcon(color, size = 14) {
   });
 }
 
-//Build popup HTML for a project
+// Build popup HTML for a project (escaped; the button is wired on popupopen)
 function buildPopup(p) {
-  const color  = markerColor(p);
-  const badge  = `background:${color}22; border:1px solid ${color}55; color:${color};`;
-  const ndvi   = getNdviForProject(p);
-  const ndviHtml = ndvi
-    ? `<div class="popup-row"><span class="popup-label">NDVI</span><span class="popup-val green">${ndvi}</span></div>`
-    : '';
-
-  return `
+  const color = markerColor(p);
+  const ndvi = getNdviForProject(p);
+  return String(html`
     <div class="popup-name">${p.name}</div>
     <div class="popup-row"><span class="popup-label">TYPE</span><span class="popup-val">${p.type}</span></div>
     <div class="popup-row"><span class="popup-label">LOCATION</span><span class="popup-val">${p.location}</span></div>
-    <div class="popup-row"><span class="popup-label">AREA</span><span class="popup-val">${p.area_ha ? p.area_ha.toLocaleString() + ' ha' : '—'}</span></div>
-    <div class="popup-row"><span class="popup-label">CLAIMED CO₂</span><span class="popup-val amber">${p.claimed_co2 ? parseInt(p.claimed_co2).toLocaleString() + ' tCO₂/yr' : '—'}</span></div>
+    <div class="popup-row"><span class="popup-label">AREA</span><span class="popup-val">${p.area_ha ? `${fmtNum(p.area_ha)} ha` : '—'}</span></div>
+    <div class="popup-row"><span class="popup-label">CLAIMED CO₂</span><span class="popup-val amber">${p.claimed_co2 ? `${fmtNum(p.claimed_co2, 0)} tCO₂/yr` : '—'}</span></div>
     <div class="popup-row"><span class="popup-label">PACT SCORE</span><span class="popup-val green">${p.pact_score ?? 'Pending eval'}</span></div>
-    <div class="popup-row"><span class="popup-label">TOKENS</span><span class="popup-val blue">${p.tokens_issued ? p.tokens_issued.toLocaleString() + ' CCT' : '0 CCT'}</span></div>
-    ${ndviHtml}
-    <span class="popup-badge" style="${badge}">${p.status}</span>
-    <button class="popup-btn" onclick="highlightSidebarCard(${p.id})">View in panel →</button>
-  `;
+    <div class="popup-row"><span class="popup-label">TOKENS</span><span class="popup-val blue">${fmtNum(p.tokens_issued || 0, 0)} CCT</span></div>
+    ${ndvi ? html`<div class="popup-row"><span class="popup-label">NDVI</span><span class="popup-val green">${ndvi}</span></div>` : ''}
+    <span class="popup-badge" style="background:${color}22; border:1px solid ${color}55; color:${color};">${p.status}</span>
+    <button class="popup-btn" type="button">View in panel →</button>`);
 }
 
 // Match NDVI data to a project by proximity
 let ndviZones = [];
 function getNdviForProject(p) {
-  if (!p.lat || !ndviZones.length) return null;
+  if (!p.lat) return null;
   let best = null, bestDist = 999;
-  ndviZones.forEach(z => {
+  ndviZones.filter(z => z.ndvi != null).forEach(z => {
     const d = Math.abs(z.lat - p.lat) + Math.abs(z.lon - p.lon);
     if (d < bestDist) { bestDist = d; best = z; }
   });
@@ -802,9 +615,15 @@ function placeMarkers(projects) {
     });
 
     marker.bindPopup(buildPopup(p), { maxWidth: 260, minWidth: 220 });
+    // Leaflet stops click propagation inside popups, so wire the button directly.
+    marker.on('popupopen', e => {
+      e.popup.getElement()?.querySelector('.popup-btn')
+        ?.addEventListener('click', () => highlightSidebarCard(p.id), { once: true });
+    });
 
     marker.on('click', () => highlightSidebarCard(p.id));
 
+    marker.projectId = p.id;
     marker.addTo(carbonMap);
     mapMarkers.push(marker);
   });
@@ -820,46 +639,49 @@ function renderSidebarList(projects) {
     return;
   }
 
-  list.innerHTML = projects.map(p => {
+  setHTML(list, projects.map(p => {
     const color = markerColor(p);
-    const ndvi  = getNdviForProject(p);
-    const ndviHtml = ndvi ? `
-      <div class="map-proj-ndvi">
-        <span style="color:var(--text3);">NDVI</span>
-        <span style="color:var(--green); margin-left:6px;">${ndvi}</span>
-        <div class="ndvi-bar"><div class="ndvi-fill" style="width:${ndvi * 100}%;"></div></div>
-      </div>` : '';
-
-    return `
-      <div class="map-project-card" id="sidebar-card-${p.id}" onclick="flyToProject(${p.id})">
+    const ndvi = getNdviForProject(p);
+    return html`
+      <div class="map-project-card" id="sidebar-card-${p.id}" ${act('flyToProject', p.id)} role="button" tabindex="0">
         <div class="map-proj-name">${p.name}</div>
         <div style="margin-bottom:4px;">
           <span class="badge" style="background:${color}22; border:1px solid ${color}55; color:${color}; font-size:9px;">${p.status}</span>
           <span style="font-family:var(--mono); font-size:10px; color:var(--text3); margin-left:6px;">${p.type}</span>
         </div>
         <div class="map-proj-meta">
-          <span>${p.area_ha ? p.area_ha.toLocaleString() + ' ha' : '—'}</span>
-          <span>${p.claimed_co2 ? parseInt(p.claimed_co2).toLocaleString() + ' tCO₂' : '—'}</span>
-          ${p.pact_score ? `<span style="color:var(--green);">PACT ${p.pact_score}</span>` : ''}
+          <span>${p.area_ha ? `${fmtNum(p.area_ha)} ha` : '—'}</span>
+          <span>${p.claimed_co2 ? `${fmtNum(p.claimed_co2, 0)} tCO₂` : '—'}</span>
+          ${p.pact_score ? html`<span style="color:var(--green);">PACT ${p.pact_score}</span>` : ''}
         </div>
-        ${ndviHtml}
+        ${ndvi ? html`
+          <div class="map-proj-ndvi">
+            <span style="color:var(--text3);">NDVI</span>
+            <span style="color:var(--green); margin-left:6px;">${ndvi}</span>
+            <div class="ndvi-bar"><div class="ndvi-fill" style="width:${ndvi * 100}%;"></div></div>
+          </div>` : ''}
       </div>`;
-  }).join('');
+  }));
 }
 
 // Fly to a project on the map
 function flyToProject(projectId) {
-  const p = allMapProjects.find(x => x.id === projectId);
-  if (!p || !p.lat) return;
-  carbonMap.flyTo([p.lat, p.lon], 14, { duration: 1.2 });
-
-  // Open its popup
-  const markerIdx = allMapProjects
-    .filter(x => x.lat && x.lon)
-    .findIndex(x => x.id === projectId);
-  if (mapMarkers[markerIdx]) mapMarkers[markerIdx].openPopup();
-
   highlightSidebarCard(projectId);
+  const p = allMapProjects.find(x => x.id === projectId);
+  if (!p || !p.lat || !carbonMap) return;
+  // flyTo divides by the map size and the travel distance, so it yields NaN when
+  // the container was hidden (size 0) or the view is already there; jump instead.
+  carbonMap.invalidateSize();
+  const size = carbonMap.getSize();
+  const target = L.latLng(p.lat, p.lon);
+  const already = carbonMap.getZoom() === 14 && carbonMap.getCenter().distanceTo(target) < 1;
+  if (!size.x || !size.y || already) {
+    carbonMap.setView(target, 14);
+  } else {
+    carbonMap.flyTo(target, 14, { duration: 1.2 });
+  }
+
+  mapMarkers.find(m => m.projectId === projectId)?.openPopup();
 }
 
 function highlightSidebarCard(projectId) {
@@ -894,10 +716,9 @@ async function loadMapWeather() {
   const el = document.getElementById('weather-content');
   if (!el) return;
   try {
-    const res  = await fetch(`${API}/weather/mumbai`);
-    const data = await res.json();
+    const data = await getJson('/weather/mumbai');
     const c    = data.current;
-    el.innerHTML = `
+    setHTML(el, html`
       <div class="weather-grid">
         <div class="weather-item">
           <div class="weather-label">Temp</div>
@@ -916,7 +737,7 @@ async function loadMapWeather() {
           <div class="weather-value">${c.humidity_pct ?? '—'}<span style="font-size:12px;font-family:var(--mono);">%</span></div>
         </div>
       </div>
-      <div style="font-family:var(--mono); font-size:9px; color:var(--text3); margin-top:8px;">// Open-Meteo · Live</div>`;
+      <div style="font-family:var(--mono); font-size:9px; color:var(--text3); margin-top:8px;">// Open-Meteo · Live</div>`);
   } catch (e) {
     el.innerHTML = `<span style="font-family:var(--mono); font-size:11px; color:var(--text3);">Backend offline</span>`;
   }
@@ -927,25 +748,25 @@ async function loadMapNdvi() {
   const el = document.getElementById('ndvi-summary');
   if (!el) return;
   try {
-    const res  = await fetch(`${API}/ndvi/mumbai`);
-    const data = await res.json();
+    const data = await getJson('/ndvi/mumbai');
     ndviZones  = data.zones;
 
-    const avg = (data.zones.reduce((s, z) => s + z.ndvi, 0) / data.zones.length).toFixed(2);
-    el.innerHTML = `
+    const measured = data.zones.filter(z => z.ndvi != null);
+    const avg = measured.length ? (measured.reduce((s, z) => s + z.ndvi, 0) / measured.length).toFixed(2) : '—';
+    setHTML(el, html`
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
         <span style="font-family:var(--mono); font-size:10px; color:var(--text3);">AVG NDVI</span>
         <span style="font-family:var(--display); font-size:24px; color:var(--green);">${avg}</span>
       </div>
-      ${data.zones.map(z => `
+      ${data.zones.map(z => html`
         <div style="margin-bottom:8px;">
           <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:2px;">
             <span style="color:var(--text2);">${z.name.split(' ').slice(0,3).join(' ')}</span>
-            <span style="font-family:var(--mono); color:var(--green);">${z.ndvi}</span>
+            <span style="font-family:var(--mono); color:var(--green);">${z.ndvi ?? '—'}</span>
           </div>
-          <div class="ndvi-bar"><div class="ndvi-fill" style="width:${z.ndvi * 100}%;"></div></div>
-        </div>`).join('')}
-      <div style="font-family:var(--mono); font-size:9px; color:var(--text3); margin-top:4px;">// NASA MODIS MOD13Q1</div>`;
+          <div class="ndvi-bar"><div class="ndvi-fill" style="width:${(z.ndvi || 0) * 100}%;"></div></div>
+        </div>`)}
+      <div style="font-family:var(--mono); font-size:9px; color:var(--text3); margin-top:4px;">// NASA MODIS MOD13Q1</div>`);
   } catch (e) {
     el.innerHTML = `<span style="font-family:var(--mono); font-size:11px; color:var(--text3);">Backend offline</span>`;
   }
@@ -964,26 +785,12 @@ async function loadMapPage() {
 
   // Step 4: fetch real projects from backend
   try {
-    const res      = await fetch(`${API}/projects`);
-    allMapProjects = await res.json();
-
-    const countEl = document.getElementById('map-project-count');
-    if (countEl) countEl.textContent = `${allMapProjects.length} projects`;
-
+    allMapProjects = await getJson('/projects');
     applyMapFilter(activeFilter);
-    toast(`Map loaded — ${allMapProjects.length} real Mumbai/Thane project locations`);
   } catch (e) {
-    // Fallback hardcoded locations if backend offline
-    allMapProjects = [
-      { id:1, name:'Sanjay Gandhi National Park', type:'Reforestation', location:'Borivali, Mumbai', area_ha:10350, claimed_co2:28000, pact_score:89.2, tokens_issued:24800, status:'ACTIVE',     lat:19.213, lon:72.910 },
-      { id:2, name:'Thane Creek Mangroves',        type:'Mangrove',      location:'Thane',            area_ha:1690,  claimed_co2:4800,  pact_score:84.1, tokens_issued:4100,  status:'ACTIVE',     lat:19.074, lon:73.001 },
-      { id:3, name:'Aarey Colony Forest',          type:'Reforestation', location:'Goregaon, Mumbai', area_ha:1287,  claimed_co2:3200,  pact_score:78.5, tokens_issued:2700,  status:'ACTIVE',     lat:19.163, lon:72.871 },
-      { id:4, name:'Ulhas River Wetlands',         type:'Soil Carbon',   location:'Ambernath, Thane', area_ha:890,   claimed_co2:1900,  pact_score:61.3, tokens_issued:0,     status:'REVIEW',     lat:19.198, lon:73.192 },
-      { id:5, name:'Mumbai Coastal Mangroves',     type:'Mangrove',      location:'Bandra-Versova',   area_ha:5142,  claimed_co2:14200, pact_score:null, tokens_issued:0,     status:'PENDING',    lat:19.081, lon:72.836 },
-      { id:6, name:'Yeoor Hills Reserve',          type:'Reforestation', location:'Thane West',       area_ha:1820,  claimed_co2:5100,  pact_score:null, tokens_issued:0,     status:'EVALUATING', lat:19.233, lon:73.001 },
-    ];
-    applyMapFilter(activeFilter);
-    toast('Backend offline — showing cached project locations');
+    allMapProjects = [];
+    setHTML('map-project-list', html`<div class="card-sub" style="padding:16px 0;text-align:center;">Projects unavailable. Is the server running?</div>`);
+    setText('map-project-count', '—');
   }
 
   // Step 5: load live weather
@@ -1065,39 +872,20 @@ async function saveAndAnalyzeParcel() {
     let areaHa = currentParcel?.area_ha;
 
     if (!parcelId) {
-      const createRes = await fetch(`${API}/parcels`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, geometry, location_label: 'Mumbai / Thane' }),
-      });
-      if (!createRes.ok) {
-        const err = await createRes.json().catch(() => ({}));
-        throw new Error(err.detail || 'Failed to register parcel');
-      }
-      const createData = await createRes.json();
+      const createData = await postJson('/parcels', { name, geometry, location_label: 'Mumbai / Thane' });
       parcelId = createData.parcel.id;
       areaHa = createData.parcel.area_ha;
       currentParcel = { id: parcelId, geometry, area_ha: areaHa };
     }
 
-    const analyzeRes = await fetch(`${API}/parcels/${parcelId}/analyze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ carbon_fraction: 0.47 }),
-    });
-    if (!analyzeRes.ok) {
-      const err = await analyzeRes.json().catch(() => ({}));
-      throw new Error(err.detail || 'Analysis failed');
-    }
-
-    const analyzeData = await analyzeRes.json();
+    const analyzeData = await postJson(`/parcels/${parcelId}/analyze`, { carbon_fraction: 0.47 });
     renderParcelResults(analyzeData.assessment, areaHa);
     toast(`Analysis ${analyzeData.assessment.status} — ${name}`);
   } catch (e) {
     if (resultsEl) {
-      resultsEl.innerHTML = `<div style="color:var(--red);font-family:var(--mono);font-size:12px;padding:16px 0;text-align:center;">${e.message}</div>`;
+      setHTML(resultsEl, html`<div style="color:var(--red);font-family:var(--mono);font-size:12px;padding:16px 0;text-align:center;">${e.message}</div>`);
     }
-    toast('Analysis failed: ' + e.message);
+    toast(`Analysis failed: ${e.message}`, 'error');
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '⟳ Analyze Biomass'; }
   }
@@ -1112,19 +900,19 @@ function renderParcelResults(assessment, areaHa) {
   const carbon = assessment.carbon || {};
   const agbd = assessment.mean_agbd;
 
-  el.innerHTML = `
+  setHTML(el, html`
     <span class="parcel-status-badge" style="background:${statusColor}22;border:1px solid ${statusColor}55;color:${statusColor};">${assessment.status}</span>
     <div class="parcel-stat-row"><span class="parcel-stat-label">AREA</span><span class="parcel-stat-val">${areaHa != null ? Number(areaHa).toFixed(2) : '—'} ha</span></div>
-    ${agbd != null ? `<div class="parcel-stat-row"><span class="parcel-stat-label">MEAN AGBD</span><span class="parcel-stat-val">${agbd} Mg/ha</span></div>` : ''}
-    ${assessment.total_biomass_mg != null ? `<div class="parcel-stat-row"><span class="parcel-stat-label">TOTAL BIOMASS</span><span class="parcel-stat-val amber">${Number(assessment.total_biomass_mg).toLocaleString()} Mg</span></div>` : ''}
-    ${carbon.carbon_stock_mgc != null ? `<div class="parcel-stat-row"><span class="parcel-stat-label">CARBON STOCK</span><span class="parcel-stat-val blue">~${Number(carbon.carbon_stock_mgc).toLocaleString()} Mg C</span></div>` : ''}
-    ${carbon.co2e_tonnes != null ? `<div class="parcel-stat-row"><span class="parcel-stat-label">CO₂e (est.)</span><span class="parcel-stat-val">~${Number(carbon.co2e_tonnes).toLocaleString()} tCO₂e</span></div>` : ''}
-    ${assessment.ndvi_mean != null ? `<div class="parcel-stat-row"><span class="parcel-stat-label">NDVI (S2)</span><span class="parcel-stat-val" style="font-size:14px;">${assessment.ndvi_mean}</span></div>` : ''}
-    ${assessment.evi_mean != null ? `<div class="parcel-stat-row"><span class="parcel-stat-label">EVI (S2)</span><span class="parcel-stat-val" style="font-size:14px;">${assessment.evi_mean}</span></div>` : ''}
-    ${assessment.gedi_footprint_count != null ? `<div class="parcel-stat-row"><span class="parcel-stat-label">GEDI FOOTPRINTS</span><span class="parcel-stat-val" style="font-size:14px;">${assessment.gedi_footprint_count}</span></div>` : ''}
+    ${agbd != null ? html`<div class="parcel-stat-row"><span class="parcel-stat-label">MEAN AGBD</span><span class="parcel-stat-val">${agbd} Mg/ha</span></div>` : ''}
+    ${assessment.total_biomass_mg != null ? html`<div class="parcel-stat-row"><span class="parcel-stat-label">TOTAL BIOMASS</span><span class="parcel-stat-val amber">${Number(assessment.total_biomass_mg).toLocaleString()} Mg</span></div>` : ''}
+    ${carbon.carbon_stock_mgc != null ? html`<div class="parcel-stat-row"><span class="parcel-stat-label">CARBON STOCK</span><span class="parcel-stat-val blue">~${Number(carbon.carbon_stock_mgc).toLocaleString()} Mg C</span></div>` : ''}
+    ${carbon.co2e_tonnes != null ? html`<div class="parcel-stat-row"><span class="parcel-stat-label">CO₂e (est.)</span><span class="parcel-stat-val">~${Number(carbon.co2e_tonnes).toLocaleString()} tCO₂e</span></div>` : ''}
+    ${assessment.ndvi_mean != null ? html`<div class="parcel-stat-row"><span class="parcel-stat-label">NDVI (S2)</span><span class="parcel-stat-val" style="font-size:14px;">${assessment.ndvi_mean}</span></div>` : ''}
+    ${assessment.evi_mean != null ? html`<div class="parcel-stat-row"><span class="parcel-stat-label">EVI (S2)</span><span class="parcel-stat-val" style="font-size:14px;">${assessment.evi_mean}</span></div>` : ''}
+    ${assessment.gedi_footprint_count != null ? html`<div class="parcel-stat-row"><span class="parcel-stat-label">GEDI FOOTPRINTS</span><span class="parcel-stat-val" style="font-size:14px;">${assessment.gedi_footprint_count}</span></div>` : ''}
     <div style="font-family:var(--mono);font-size:9px;color:var(--text3);margin-top:10px;">// ${assessment.model_name || 'Model'} v${assessment.model_version || '?'}</div>
-    ${assessment.notes ? `<div style="font-family:var(--mono);font-size:10px;color:var(--amber);margin-top:8px;line-height:1.5;">${assessment.notes}</div>` : ''}
-  `;
+    ${assessment.notes ? html`<div style="font-family:var(--mono);font-size:10px;color:var(--amber);margin-top:8px;line-height:1.5;">${assessment.notes}</div>` : ''}
+  `);
 
   if (disclaimer) disclaimer.style.display = 'block';
 
@@ -1304,214 +1092,118 @@ function updateCalcChart(s1, s2, s3) {
   });
 }
 
-// AI recommendations (hits Anthropic API) 
-async function runCalcAI() {
-  const company  = document.getElementById('calc-company')?.value  || 'Company';
-  const sector   = document.getElementById('calc-sector')?.value   || 'manufacturing';
-  const s1       = parseFloat(document.getElementById('calc-scope1')?.value) || 0;
-  const s2       = parseFloat(document.getElementById('calc-scope2')?.value) || 0;
-  const s3       = parseFloat(document.getElementById('calc-scope3')?.value) || 0;
-  const redPct   = parseFloat(document.getElementById('calc-reduction')?.value) || 0;
-  const year     = document.getElementById('calc-year')?.value     || '2030';
-  const projType = document.getElementById('calc-proj-type')?.value || 'any';
-  const total    = s1 + s2 + s3;
-  const after    = Math.round(total * (1 - redPct / 100));
+// Offset plan from the backend: Claude when the server has an API key, otherwise a
+// deterministic rule-based plan. Quantities and costs are computed server-side.
+async function runCalcAI(e) {
+  const val = id => document.getElementById(id)?.value;
+  const body = {
+    company: (val('calc-company') || 'Company').trim().slice(0, 120),
+    sector: val('calc-sector') || 'manufacturing',
+    scope1: parseFloat(val('calc-scope1')) || 0,
+    scope2: parseFloat(val('calc-scope2')) || 0,
+    scope3: parseFloat(val('calc-scope3')) || 0,
+    reduction_pct: parseFloat(val('calc-reduction')) || 0,
+    target_year: parseInt(val('calc-year'), 10) || 2030,
+    project_type: val('calc-proj-type') || 'any',
+  };
+  if (body.scope1 + body.scope2 + body.scope3 <= 0) return toast('Enter at least one emissions figure', 'error');
 
-  // Fetch real available projects from backend
-  let projectsText = 'No project data available';
-  try {
-    const res      = await fetch(`${API}/projects`);
-    const projects = await res.json();
-    const active   = projects.filter(p => p.status === 'ACTIVE');
-    projectsText   = active.map(p =>
-      `- ${p.name} (${p.type}, PACT: ${p.pact_score}, ${p.tokens_issued?.toLocaleString()} CCT available, ${p.area_ha} ha)`
-    ).join('\n');
-  } catch (e) {
-    projectsText = `- Sanjay Gandhi NP (Reforestation, PACT: 89.2, 24,800 CCT available)
-- Thane Creek Mangroves (Mangrove, PACT: 84.1, 4,100 CCT available)
-- Aarey Colony Forest (Reforestation, PACT: 78.5, 2,700 CCT available)`;
-  }
-
-  // Show loading state
-  const btnText   = document.getElementById('calc-btn-text');
-  const result    = document.getElementById('calc-ai-result');
+  const result = document.getElementById('calc-ai-result');
   const placeholder = document.getElementById('calc-ai-placeholder');
-  if (btnText)     btnText.innerHTML = '<span class="loading-spinner"></span> ANALYSING...';
   if (placeholder) placeholder.style.display = 'none';
-  if (result)    { result.style.display = 'block'; result.innerHTML = '<div style="color:var(--text3);font-family:var(--mono);font-size:12px;padding:20px 0;text-align:center;"><span class="loading-spinner"></span><br><br>AI analysing emissions profile...<br>Matching Mumbai/Thane projects...</div>'; }
-
-  const prompt = `You are a carbon offset advisor for the CarbonChain platform (Mumbai/Thane region).
-
-Company: ${company}
-Sector: ${sector}
-Total emissions: ${total.toLocaleString()} tCO₂/yr
-  - Scope 1 (Direct): ${s1.toLocaleString()} tCO₂
-  - Scope 2 (Energy): ${s2.toLocaleString()} tCO₂  
-  - Scope 3 (Value Chain): ${s3.toLocaleString()} tCO₂
-Internal reduction target: ${redPct}% by ${year}
-Residual emissions to offset: ${after.toLocaleString()} tCO₂
-Preferred project type: ${projType}
-CCT price: ₹1,240 per token
-
-Available projects on CarbonChain (Mumbai/Thane):
-${projectsText}
-
-Respond ONLY with a JSON object:
-{
-  "summary": "2-sentence executive summary of their carbon situation",
-  "urgency": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",
-  "recommended_projects": [
-    {
-      "name": "project name from the list",
-      "cct_to_buy": <number>,
-      "cost_inr": <number>,
-      "reason": "one sentence why this project fits"
-    }
-  ],
-  "reduction_tips": ["tip1", "tip2", "tip3"],
-  "net_zero_year": <year as number>,
-  "risk_note": "one sentence on biggest risk if they don't act"
-}`;
-
-  try {
-    const res  = await fetch('https://api.anthropic.com/v1/messages', {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model:      'claude-sonnet-4-20250514',
-        max_tokens: 900,
-        messages:   [{ role: 'user', content: prompt }],
-      }),
-    });
-    const data  = await res.json();
-    const text  = data.content.map(c => c.text || '').join('');
-    const clean = text.replace(/```json|```/g, '').trim();
-    renderCalcResult(JSON.parse(clean), after, total);
-  } catch (e) {
-    // Fallback result
-    renderCalcResult({
-      summary: `${company} has a total carbon footprint of ${total.toLocaleString()} tCO₂/yr. With a ${redPct}% internal reduction target, they need to offset ${after.toLocaleString()} tCO₂ through verified carbon credits.`,
-      urgency: after > 20000 ? 'HIGH' : after > 5000 ? 'MEDIUM' : 'LOW',
-      recommended_projects: [
-        { name: 'Sanjay Gandhi National Park', cct_to_buy: Math.round(after * 0.5), cost_inr: Math.round(after * 0.5 * 1240), reason: 'Highest PACT score (89.2) ensures maximum credit quality and regulatory compliance.' },
-        { name: 'Thane Creek Mangroves',       cct_to_buy: Math.round(after * 0.3), cost_inr: Math.round(after * 0.3 * 1240), reason: 'Mangrove credits offer strong co-benefits including biodiversity and coastal protection.' },
-        { name: 'Aarey Colony Forest',         cct_to_buy: Math.round(after * 0.2), cost_inr: Math.round(after * 0.2 * 1240), reason: 'Local Mumbai project with strong community support and media visibility.' },
-      ],
-      reduction_tips: [
-        'Switch to renewable energy procurement to eliminate Scope 2 emissions',
-        'Implement supplier emissions reporting to quantify and reduce Scope 3',
-        'Electrify company vehicle fleet to cut Scope 1 transport emissions',
-      ],
-      net_zero_year: parseInt(year),
-      risk_note: 'Delayed action risks regulatory non-compliance under India\'s Carbon Credit Trading Scheme (CCTS) framework.',
-    }, after, total);
+  if (result) {
+    result.style.display = 'block';
+    setHTML(result, html`<div class="card-sub" style="padding:20px 0;text-align:center;"><span class="spinner"></span> Building your offset plan…</div>`);
   }
-
-  if (btnText) btnText.innerHTML = '▶ CALCULATE & GET AI RECOMMENDATIONS';
+  await withBusy(e.currentTarget, 'Analysing', async () => {
+    try {
+      renderCalcResult(await postJson('/calculator/recommend', body));
+    } catch (err) {
+      setHTML(result, html`<div class="card-sub" style="color:var(--red);padding:20px 0;text-align:center;">${err.message}</div>`);
+    }
+  });
 }
 
-// Render AI result
-function renderCalcResult(r, after, total) {
+function renderCalcResult(r) {
   const result = document.getElementById('calc-ai-result');
   if (!result) return;
-
-  const urgencyColor = { LOW: 'green', MEDIUM: 'amber', HIGH: 'red', CRITICAL: 'red' };
-  const uColor = urgencyColor[r.urgency] || 'amber';
-
-  const projectsHtml = r.recommended_projects.map(p => `
-    <div class="calc-project-match" onclick="toast('${p.name} — ${p.cct_to_buy?.toLocaleString()} CCT selected')">
-      <div class="calc-project-match-name">${p.name}</div>
-      <div class="calc-project-match-row"><span>CCT to buy</span><span style="color:var(--green);">${p.cct_to_buy?.toLocaleString()}</span></div>
-      <div class="calc-project-match-row"><span>Cost</span><span style="color:var(--amber);">₹${p.cost_inr?.toLocaleString('en-IN')}</span></div>
-      <div style="font-size:11px; color:var(--text3); margin-top:6px; line-height:1.5;">${p.reason}</div>
-    </div>`).join('');
-
-  const tipsHtml = r.reduction_tips.map(t => `
-    <div style="font-size:12px; color:var(--text2); padding:6px 0; border-bottom:1px solid var(--border); display:flex; gap:8px; line-height:1.5;">
-      <span style="color:var(--green); flex-shrink:0;">→</span>${t}
-    </div>`).join('');
-
-  // Pathway breakdown
+  const uColor = { LOW: 'green', MEDIUM: 'amber', HIGH: 'red', CRITICAL: 'red' }[r.urgency] || 'amber';
   const s1 = parseFloat(document.getElementById('calc-scope1')?.value) || 0;
   const s2 = parseFloat(document.getElementById('calc-scope2')?.value) || 0;
   const s3 = parseFloat(document.getElementById('calc-scope3')?.value) || 0;
+  const total = r.total_tco2e || 1;
+  const pct = v => Math.round((v / total) * 100);
+  const bar = (label, v, color, strong) => html`
+    <div class="calc-pathway-row">
+      <span class="calc-pathway-label" ${strong ? new SafeHtml('style="color:var(--green);"') : ''}>${label}</span>
+      <div class="calc-pathway-bar-wrap"><div class="calc-pathway-fill" style="width:${pct(v)}%; background:${color};"></div></div>
+      <span class="calc-pathway-val">${fmtNum(v, 0)}</span>
+    </div>`;
 
-  result.innerHTML = `
-    <!-- Urgency + summary -->
+  setHTML(result, html`
     <div style="display:flex; align-items:flex-start; gap:12px; margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid var(--border);">
-      <span class="badge badge-${uColor}" style="flex-shrink:0; margin-top:2px;">${r.urgency} URGENCY</span>
+      <span class="badge badge-${uColor}" style="flex-shrink:0; margin-top:2px;">${r.urgency} urgency</span>
       <div style="font-size:13px; color:var(--text2); line-height:1.6;">${r.summary}</div>
     </div>
 
-    <!-- Emission pathway -->
-    <div style="font-family:var(--mono); font-size:10px; color:var(--text3); letter-spacing:2px; margin-bottom:10px;">// EMISSION PATHWAY</div>
+    <div class="card-title" style="margin-bottom:10px;">// Emission pathway</div>
     <div class="calc-pathway">
-      <div class="calc-pathway-row">
-        <span class="calc-pathway-label">Scope 1</span>
-        <div class="calc-pathway-bar-wrap"><div class="calc-pathway-fill" style="width:${(s1/total*100).toFixed(0)}%; background:#f87171;"></div></div>
-        <span class="calc-pathway-val">${s1.toLocaleString()}</span>
-      </div>
-      <div class="calc-pathway-row">
-        <span class="calc-pathway-label">Scope 2</span>
-        <div class="calc-pathway-bar-wrap"><div class="calc-pathway-fill" style="width:${(s2/total*100).toFixed(0)}%; background:#f59e0b;"></div></div>
-        <span class="calc-pathway-val">${s2.toLocaleString()}</span>
-      </div>
-      <div class="calc-pathway-row">
-        <span class="calc-pathway-label">Scope 3</span>
-        <div class="calc-pathway-bar-wrap"><div class="calc-pathway-fill" style="width:${(s3/total*100).toFixed(0)}%; background:#38bdf8;"></div></div>
-        <span class="calc-pathway-val">${s3.toLocaleString()}</span>
-      </div>
-      <div class="calc-pathway-row" style="margin-top:4px; padding-top:8px; border-top:1px solid var(--border);">
-        <span class="calc-pathway-label" style="color:var(--green);">To offset</span>
-        <div class="calc-pathway-bar-wrap"><div class="calc-pathway-fill" style="width:${(after/total*100).toFixed(0)}%; background:#22c55e;"></div></div>
-        <span class="calc-pathway-val" style="color:var(--green);">${after.toLocaleString()}</span>
-      </div>
+      ${bar('Scope 1', s1, '#f87171')}
+      ${bar('Scope 2', s2, '#f59e0b')}
+      ${bar('Scope 3', s3, '#38bdf8')}
+      ${bar('To offset', r.residual_tco2e, '#22c55e', true)}
     </div>
 
-    <!-- Recommended projects -->
-    <div style="font-family:var(--mono); font-size:10px; color:var(--text3); letter-spacing:2px; margin:16px 0 10px;">// RECOMMENDED PROJECTS</div>
-    ${projectsHtml}
+    <div class="card-title" style="margin:16px 0 10px;">// Recommended projects</div>
+    ${r.recommended_projects.length
+      ? r.recommended_projects.map(p => html`
+        <div class="calc-project-match">
+          <div class="calc-project-match-name">${p.name}</div>
+          <div class="calc-project-match-row"><span>CCT</span><span style="color:var(--green);">${fmtNum(p.cct_to_buy, 0)}</span></div>
+          <div class="calc-project-match-row"><span>Indicative cost</span><span style="color:var(--amber);">${fmtINR(p.cost_inr)}</span></div>
+          <div style="font-size:11px; color:var(--text3); margin-top:6px; line-height:1.5;">${p.reason}</div>
+        </div>`)
+      : html`<div class="card-sub">No active projects are available right now.</div>`}
 
-    <!-- Reduction tips -->
-    <div style="font-family:var(--mono); font-size:10px; color:var(--text3); letter-spacing:2px; margin:16px 0 10px;">// INTERNAL REDUCTION TIPS</div>
-    ${tipsHtml}
+    <div class="card-title" style="margin:16px 0 10px;">// Internal reduction tips</div>
+    ${r.reduction_tips.map(t => html`
+      <div style="font-size:12px; color:var(--text2); padding:6px 0; border-bottom:1px solid var(--border); display:flex; gap:8px; line-height:1.5;">
+        <span style="color:var(--green); flex-shrink:0;">→</span>${t}
+      </div>`)}
 
-    <!-- Risk note -->
-    <div style="background:rgba(25, 17, 17, 0.08); border:1px solid rgba(248,113,113,0.2); border-radius:6px; padding:12px 14px; margin-top:16px;">
+    <div style="background:rgba(248,113,113,0.06); border:1px solid rgba(248,113,113,0.2); border-radius:6px; padding:12px 14px; margin-top:16px;">
       <div style="font-family:var(--mono); font-size:10px; color:var(--red); margin-bottom:4px;">⚠ RISK</div>
       <div style="font-size:12px; color:var(--text2);">${r.risk_note}</div>
     </div>
 
-    <!-- Net zero target -->
     <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; padding:14px; background:var(--bg3); border-radius:6px;">
       <span style="font-family:var(--mono); font-size:11px; color:var(--text3);">NET ZERO TARGET</span>
       <span style="font-family:var(--display); font-size:32px; color:var(--green);">${r.net_zero_year}</span>
     </div>
 
-    <!-- Buy now button -->
-    <button class="btn btn-green btn-full" style="margin-top:16px;"
-      onclick="toast('Offset order placed — ${after?.toLocaleString()} CCT purchase initiated')">
-      ⬡ PURCHASE OFFSET CREDITS ON DEX
-    </button>`;
+    <a class="btn btn-green btn-full" style="margin-top:16px;text-decoration:none;" href="login.html#register">Lease verified land to offset →</a>
+    <div class="calc-source-plan">
+      ${r.source === 'claude' ? 'Plan written by Claude from live project data.' : 'Rule-based plan from live project data.'}
+      Costs use the indicative price of ${fmtINR(r.cct_price_inr)} per CCT.
+    </div>`);
 }
 
-// Initialise calculator on page load
+let calculatorWired = false;
+
 function initCalculator() {
-  // Wire up sector dropdown
-  const sectorEl = document.getElementById('calc-sector');
-  if (sectorEl) sectorEl.addEventListener('change', updateCalcSector);
-
-  // Wire up all inputs for live recalc
-  ['calc-scope1','calc-scope2','calc-scope3','calc-reduction','calc-year'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('input', recalcFootprint);
+  if (calculatorWired) return;
+  calculatorWired = true;
+  document.getElementById('calc-sector')?.addEventListener('change', updateCalcSector);
+  ['calc-scope1', 'calc-scope2', 'calc-scope3', 'calc-year'].forEach(id =>
+    document.getElementById(id)?.addEventListener('input', recalcFootprint));
+  document.getElementById('calc-reduction')?.addEventListener('input', () => {
+    updateReductionLabel();
+    recalcFootprint();
   });
-
-  // Initial calculation
+  document.getElementById('btn-calc-ai')?.addEventListener('click', runCalcAI);
   recalcFootprint();
 }
 
-// Also init if page loads directly on calculator tab
 window.addEventListener('DOMContentLoaded', () => {
   if (document.getElementById('page-calculator')) initCalculator();
 });

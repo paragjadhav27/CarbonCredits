@@ -1,0 +1,16 @@
+.git
+.github
+.vscode
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/venv
+**/.venv
+**/.env
+**/node_modules
+blockchain/artifacts
+blockchain/cache
+backend/*.db
+backend/data
+*.md
+!README.md

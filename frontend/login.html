@@ -1,181 +1,103 @@
 <!DOCTYPE html>
-
 <html lang="en">
-
 <head>
-
   <meta charset="UTF-8">
-
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-  <title>CarbonChain — Login</title>
-
+  <title>Sign in · CarbonChain</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23080d0a%27/%3E%3Cpath d=%27M16 5c-6 5-9 10-9 14a9 9 0 0 0 18 0c0-4-3-9-9-14z%27 fill=%27%2322c55e%27/%3E%3C/svg%3E">
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
-
   <link rel="stylesheet" href="css/styles.css">
-
   <link rel="stylesheet" href="css/auth.css">
-
+  <link rel="stylesheet" href="css/portal.css">
 </head>
-
 <body>
-
-  <div id="toast"></div>
-
-  <div class="auth-page">
-
+  <div id="toast" aria-live="polite"></div>
+  <main class="auth-page">
     <div class="auth-card">
+      <a class="auth-title" href="index.html">CARBON<span style="color:var(--green)">CHAIN</span></a>
+      <div class="auth-sub">Carbon credit marketplace · Mumbai &amp; Thane</div>
 
-      <div class="auth-title">CARBON<span style="color:var(--green)">CHAIN</span></div>
-
-      <div class="auth-sub">// SECURE PORTAL LOGIN</div>
-
-
-
-      <div class="form-group">
-
-        <label class="form-label">Email</label>
-
-        <input class="form-input" id="login-email" type="email" placeholder="you@example.com" autocomplete="username">
-
+      <div class="auth-tabs" role="tablist">
+        <button class="auth-tab active" type="button" role="tab" aria-selected="true" data-auth="login">Sign in</button>
+        <button class="auth-tab" type="button" role="tab" aria-selected="false" data-auth="register">Create account</button>
       </div>
 
-      <div class="form-group">
+      <!-- Sign in -->
+      <form id="login-form" data-auth-panel="login" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="login-email">Email</label>
+          <input class="form-input" id="login-email" type="email" required placeholder="you@example.com" autocomplete="username">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="login-password">Password</label>
+          <div class="pw-wrap">
+            <input class="form-input" id="login-password" type="password" required placeholder="••••••••" autocomplete="current-password">
+            <button class="pw-toggle" type="button" data-pw="login-password" aria-label="Show password">SHOW</button>
+          </div>
+        </div>
+        <button class="btn btn-green btn-full" id="btn-login" type="submit">Sign in</button>
+        <div class="form-status" id="login-status" role="status"></div>
 
-        <label class="form-label">Password</label>
+        <details class="auth-demo">
+          <summary>Demo accounts</summary>
+          <div class="demo-fill">
+            <button class="btn btn-outline btn-sm" type="button" data-demo="admin@carbonchain.in|admin123">Admin</button>
+            <button class="btn btn-outline btn-sm" type="button" data-demo="landowner@example.com|user123">Landowner</button>
+            <button class="btn btn-outline btn-sm" type="button" data-demo="company@example.com|company123">Company</button>
+          </div>
+        </details>
+      </form>
 
-        <input class="form-input" id="login-password" type="password" placeholder="••••••••" autocomplete="current-password">
+      <!-- Register -->
+      <form id="register-form" data-auth-panel="register" hidden novalidate>
+        <fieldset class="form-group role-picker">
+          <legend class="form-label">I am a</legend>
+          <label class="role-option">
+            <input type="radio" name="role" value="landowner" checked>
+            <span><strong>Landowner</strong>I own land and want to earn from carbon credits</span>
+          </label>
+          <label class="role-option">
+            <input type="radio" name="role" value="company">
+            <span><strong>Company</strong>I want to lease land and retire credits</span>
+          </label>
+        </fieldset>
+        <div class="form-group">
+          <label class="form-label" for="reg-name">Full name *</label>
+          <input class="form-input" id="reg-name" required minlength="2" autocomplete="name">
+        </div>
+        <div class="form-group" id="reg-org-group">
+          <label class="form-label" for="reg-org">Organisation <span id="reg-org-req"></span></label>
+          <input class="form-input" id="reg-org" autocomplete="organization">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="reg-email">Email *</label>
+            <input class="form-input" id="reg-email" type="email" required autocomplete="email">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="reg-phone">Phone</label>
+            <input class="form-input" id="reg-phone" type="tel" autocomplete="tel" placeholder="+91 …">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="reg-password">Password *</label>
+          <div class="pw-wrap">
+            <input class="form-input" id="reg-password" type="password" required minlength="8" autocomplete="new-password">
+            <button class="pw-toggle" type="button" data-pw="reg-password" aria-label="Show password">SHOW</button>
+          </div>
+          <div class="form-help">At least 8 characters.</div>
+        </div>
+        <button class="btn btn-green btn-full" id="btn-register" type="submit">Create account</button>
+        <div class="form-status" id="register-status" role="status"></div>
+      </form>
 
-      </div>
-
-      <button class="btn btn-green btn-full" id="btn-login" type="button">Sign In</button>
-
-      <div id="login-status" style="font-family:var(--mono);font-size:11px;color:var(--text3);margin-top:10px;min-height:16px;"></div>
-
-
-
-      <div class="auth-demo">
-
-        <strong>Demo accounts</strong><br>
-
-        Admin: admin@carbonchain.in / admin123<br>
-
-        Landowner: landowner@example.com / user123<br>
-
-        Company: company@example.com / company123<br><br>
-
-        <a href="index.html" style="color:var(--green);">→ Public demo dashboard</a>
-
-      </div>
-
+      <div class="auth-foot"><a href="index.html">← Back to the public dashboard</a></div>
     </div>
-
-  </div>
+  </main>
 
   <script src="js/config.js"></script>
-
   <script src="js/auth.js"></script>
-
-  <script>
-
-    const user = getUser();
-
-    if (user && getToken()) window.location.href = portalForRole(user.role);
-
-
-
-    async function doLogin() {
-
-      const btn = document.getElementById('btn-login');
-
-      const status = document.getElementById('login-status');
-
-      const email = document.getElementById('login-email').value.trim();
-
-      const password = document.getElementById('login-password').value;
-
-      if (!email || !password) return toast('Enter email and password');
-
-
-
-      btn.disabled = true;
-
-      btn.textContent = 'Signing in...';
-
-      status.textContent = `Connecting to ${window.BACKEND}...`;
-
-
-
-      try {
-
-        const res = await fetch(`${window.API}/auth/login`, {
-
-          method: 'POST',
-
-          headers: { 'Content-Type': 'application/json' },
-
-          body: JSON.stringify({ email, password }),
-
-        });
-
-        let data;
-
-        try {
-
-          data = await res.json();
-
-        } catch {
-
-          throw new Error(`Invalid response from server (${res.status})`);
-
-        }
-
-        if (!res.ok) throw new Error(apiErrorMessage(data, 'Login failed'));
-
-        saveSession(data.access_token, { role: data.role, full_name: data.full_name, user_id: data.user_id, email }, data.refresh_token);
-
-        status.textContent = 'Success — redirecting...';
-
-        window.location.href = portalForRole(data.role);
-
-      } catch (e) {
-
-        const msg = e.message === 'Failed to fetch' ? backendUnreachableMessage() : e.message;
-
-        status.textContent = '';
-
-        toast(msg);
-
-      } finally {
-
-        btn.disabled = false;
-
-        btn.textContent = 'Sign In';
-
-      }
-
-    }
-
-
-
-    document.getElementById('btn-login').addEventListener('click', doLogin);
-
-    document.getElementById('login-password').addEventListener('keydown', e => {
-
-      if (e.key === 'Enter') doLogin();
-
-    });
-
-    document.getElementById('login-email').addEventListener('keydown', e => {
-
-      if (e.key === 'Enter') doLogin();
-
-    });
-
-  </script>
-
+  <script src="js/ui.js"></script>
+  <script src="js/login.js"></script>
 </body>
-
 </html>
-
-

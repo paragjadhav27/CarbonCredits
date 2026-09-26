@@ -1,12 +1,18 @@
 /** Shared API base — set on window to avoid duplicate const conflicts between scripts. */
 (function () {
-  const host = window.location.hostname || '127.0.0.1';
-  window.API = `http://${host}:8000/api`;
-  window.BACKEND = `http://${host}:8000`;
+  const loc = window.location;
+  // Normally the backend serves these pages, so the API is same-origin. When the
+  // pages are opened from a separate static dev server instead, use the API port.
+  const STATIC_DEV_PORTS = ['5500', '5501', '8080'];
+  const origin = STATIC_DEV_PORTS.includes(loc.port)
+    ? `${loc.protocol}//${loc.hostname}:8000`
+    : loc.origin;
+  window.BACKEND = origin;
+  window.API = `${origin}/api`;
 })();
 
 function backendUnreachableMessage() {
-  return `Cannot reach backend at ${window.BACKEND}. Start it: cd backend && python main.py`;
+  return `Cannot reach the server at ${window.BACKEND}. Start it with: cd backend && python main.py`;
 }
 
 function apiErrorMessage(data, fallback) {

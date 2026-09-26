@@ -1,275 +1,499 @@
 const user = requireRole('company');
 if (!user) throw new Error('unauthorized');
 
-document.getElementById('nav-user').textContent = `${user.full_name} · Company`;
+initPortalHeader(user, user.organization || 'Company');
+initTabs('marketplace');
 
-let map, markers = [];
+let map, markers = {};
+let _mapFitted = false;
+let listings = [];
+let inquiriesByListing = {};
 
-async function loadListings() {
-  const res = await apiFetch('/company/available-landowners');
-  const data = await res.json();
-  const el = document.getElementById('listings');
-
-  if (!data.count) {
-    el.innerHTML = '<span style="color:var(--text3);font-family:var(--mono);font-size:12px;">No KYC-verified landowners available yet.</span>';
-    return;
-  }
-
-  el.innerHTML = data.landowners.map(item => `
-    <div class="listing-card" id="listing-${item.listing_id}">
-      <h3>${item.land.title}</h3>
-      <div style="font-family:var(--mono);font-size:10px;color:var(--green);margin-bottom:8px;">
-        KYC VERIFIED · ${item.owner.full_name}${item.owner.organization ? ' · ' + item.owner.organization : ''}
-      </div>
-      <div style="font-size:13px;color:var(--text2);">
-        ${item.land.location_label || ''} · <strong>${item.land.area_ha} ha</strong> (verified boundary)<br>
-        Survey ${item.land.survey_number || '—'} / Plot ${item.land.plot_number || '—'} · ${item.land.village || ''}
-      </div>
-      <div style="margin-top:12px;padding:12px;background:var(--bg3);border-radius:8px;">
-        <div style="font-family:var(--mono);font-size:10px;color:var(--text3);">LEASE TERMS</div>
-        <div style="font-size:14px;margin-top:4px;">
-          Duration: <strong style="color:var(--amber)">${item.lease.duration_years} years</strong>
-          · Type: ${item.lease.type.replace(/_/g, ' ')}
-        </div>
-        <div style="font-family:var(--mono);font-size:11px;color:var(--green);margin-top:8px;">
-          ${item.carbon_potential.preliminary_only === false ? 'Verified' : 'Net creditable est.'}
-          ${item.carbon_potential.estimated_annual_credits_tco2 || '—'} tCO₂e/yr
-          · Total ~${item.carbon_potential.estimated_total_credits_tco2 || '—'} tCO₂e
-        </div>
-        ${item.issuance ? `<div style="margin-top:8px;"><span class="issuance-status ${item.issuance.status}">${item.issuance.status.replace(/_/g, ' ')}</span>
-          ${item.issuance.registry_label ? ' · ' + item.issuance.registry_label : ''}
-          ${item.issuance.methodology ? ' · ' + item.issuance.methodology : ''}
-          ${item.issuance.registry_serial_number ? '<div style="font-family:var(--mono);font-size:10px;margin-top:4px;">Serial: ' + item.issuance.registry_serial_number + '</div>' : ''}
-        </div>` : '<div style="margin-top:8px;"><span class="issuance-status NOT_SUBMITTED">PRELIMINARY ONLY</span></div>'}
-      </div>
-      ${item.notes ? `<div style="font-size:12px;color:var(--text3);margin-top:8px;">${item.notes}</div>` : ''}
-      <button class="btn btn-green" style="margin-top:12px;" onclick="openInquiry(${item.listing_id}, ${item.lease.duration_years})">
-        Express Lease Interest
-      </button>
-    </div>
-  `).join('');
-
-  initMap(data.landowners);
+// ── Marketplace ──
+async function loadMarketplace() {
+  setHTML('listings', loadingState(3));
+  const [market, inq] = await Promise.all([
+    apiJson('/company/available-landowners'),
+    // Only used to mark listings already inquired about; the Inquiries tab reports its own errors.
+    apiJson('/company/inquiries').catch(() => ({ inquiries: [] })),
+  ]);
+  listings = market.landowners || [];
+  inquiriesByListing = {};
+  (inq.inquiries || []).forEach(i => { inquiriesByListing[i.listing_id] = i; });
+  renderMarketplace();
 }
 
-window.openInquiry = (listingId, defaultYears) => {
-  const msg = prompt('Message to landowner (min 10 chars):', 'We are interested in leasing this land for a carbon project.');
-  if (!msg || msg.length < 10) return toast('Message too short');
-  const years = prompt('Proposed lease duration (years):', String(defaultYears));
-  submitInquiry(listingId, msg, years ? parseInt(years) : null);
+function renderMarketplace() {
+  const q = document.getElementById('market-search').value.trim().toLowerCase();
+  const filter = document.getElementById('market-filter').value;
+  const sort = document.getElementById('market-sort').value;
+
+  let rows = listings.filter(item => {
+    if (filter === 'issued' && item.issuance?.status !== 'ISSUED') return false;
+    if (filter === 'open' && inquiriesByListing[item.listing_id]) return false;
+    if (!q) return true;
+    return [item.land.title, item.land.village, item.land.location_label, item.owner.full_name, item.owner.organization]
+      .some(v => v && v.toLowerCase().includes(q));
+  });
+  const key = {
+    credits: i => i.carbon_potential.estimated_annual_credits_tco2 || 0,
+    area: i => i.land.area_ha || 0,
+    lease: i => i.lease.duration_years || 0,
+  }[sort];
+  rows = rows.sort((a, b) => key(b) - key(a));
+
+  document.getElementById('market-count').textContent = `${rows.length} of ${listings.length}`;
+  renderMap(rows);
+
+  if (!listings.length) {
+    setHTML('listings', emptyState('No land listed yet', 'Listings appear once a landowner passes KYC and land verification.'));
+    return;
+  }
+  if (!rows.length) {
+    setHTML('listings', emptyState('No listings match these filters'));
+    return;
+  }
+  setHTML('listings', html`<div class="item-list">${rows.map(item => {
+    const cp = item.carbon_potential;
+    const iss = item.issuance;
+    const existing = inquiriesByListing[item.listing_id];
+    return html`
+    <article class="listing-card" id="listing-${item.listing_id}">
+      <div class="item-head">
+        <h3>${item.land.title}</h3>
+        ${iss ? pill(iss.status) : pill('PRELIMINARY', 'Preliminary')}
+      </div>
+      <div class="item-sub">
+        ${item.owner.full_name}${item.owner.organization ? ` · ${item.owner.organization}` : ''} · KYC verified<br>
+        ${[item.land.village, item.land.location_label].filter(Boolean).join(' · ')}
+        · Survey ${item.land.survey_number || '—'} / Plot ${item.land.plot_number || '—'}
+      </div>
+      <dl class="kv">
+        <div><dt>Area</dt><dd>${fmtNum(item.land.area_ha)} ha</dd></div>
+        <div><dt>Lease</dt><dd>${item.lease.duration_years} yrs · ${humanize(item.lease.type)}</dd></div>
+        <div><dt>${cp.preliminary_only === false ? 'Verified' : 'Est.'} credits</dt><dd class="good">${fmtNum(cp.estimated_annual_credits_tco2)} tCO₂e/yr</dd></div>
+        <div><dt>Lease total</dt><dd>~${fmtNum(cp.estimated_total_credits_tco2, 0)} tCO₂e</dd></div>
+      </dl>
+      ${iss && (iss.registry_label || iss.registry_serial_number) ? html`
+        <div class="item-body">${iss.registry_label || ''}${iss.methodology ? ` · ${iss.methodology}` : ''}
+          ${iss.registry_serial_number ? html`<br>Serial ${copyable(iss.registry_serial_number)}` : ''}</div>` : ''}
+      ${item.notes ? html`<div class="quote"><small>Landowner notes</small>${item.notes}</div>` : ''}
+      <div class="btn-row">
+        ${existing
+          ? html`<button class="btn btn-outline" type="button" ${act('showTab', 'inquiries')}>Inquiry ${humanize(existing.status).toLowerCase()} · view</button>`
+          : html`<button class="btn btn-green" type="button" ${act('openInquiry', item.listing_id)}>Express lease interest</button>`}
+        <button class="btn btn-outline" type="button" ${act('focusOnMap', item.listing_id)}>Show on map</button>
+      </div>
+    </article>`;
+  })}</div>`);
+}
+
+['market-search', 'market-filter', 'market-sort'].forEach(id =>
+  document.getElementById(id).addEventListener(id === 'market-search' ? 'input' : 'change', renderMarketplace));
+
+function renderMap(rows) {
+  if (!map) {
+    map = L.map('company-map').setView([19.15, 72.92], 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 18, attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+  }
+  Object.values(markers).forEach(m => map.removeLayer(m));
+  markers = {};
+  rows.filter(i => i.land.lat != null && i.land.lon != null).forEach(item => {
+    const popup = html`<b>${item.land.title}</b><br>${item.owner.full_name}<br>
+      ${fmtNum(item.land.area_ha)} ha · ${item.lease.duration_years} yr lease`;
+    markers[item.listing_id] = L.marker([item.land.lat, item.land.lon]).bindPopup(String(popup)).addTo(map);
+  });
+  const pts = Object.values(markers).map(m => m.getLatLng());
+  const visible = document.getElementById('company-map').offsetParent !== null;
+  if (pts.length && visible) {
+    map.fitBounds(L.latLngBounds(pts).pad(0.3), { maxZoom: 13 });
+    _mapFitted = true;
+  }
+}
+
+window.focusOnMap = listingId => {
+  const m = markers[listingId];
+  if (!m) return toast('This listing has no map location', 'error');
+  map.setView(m.getLatLng(), 14);
+  m.openPopup();
+  if (window.innerWidth < 900) document.getElementById('company-map').scrollIntoView({ behavior: 'smooth' });
 };
 
-async function submitInquiry(listingId, message, proposedYears) {
+
+document.addEventListener('tabshown', e => {
+  if (e.detail !== 'marketplace' || !map) return;
+  setTimeout(() => {
+    map.invalidateSize();
+    // Bounds computed while the tab was hidden are wrong; fit once it's visible.
+    const pts = Object.values(markers).map(m => m.getLatLng());
+    if (!_mapFitted && pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.3), { maxZoom: 13 });
+    _mapFitted = true;
+  }, 50);
+});
+
+window.openInquiry = async listingId => {
+  const item = listings.find(l => l.listing_id === listingId);
+  const values = await openDialog({
+    title: 'Express lease interest',
+    description: `Send an inquiry to ${item.owner.full_name} about "${item.land.title}". They can accept or decline.`,
+    fields: [
+      { name: 'message', label: 'Message to landowner', type: 'textarea', required: true, minLength: 10,
+        value: 'We are interested in leasing this land for a carbon project.',
+        help: 'At least 10 characters. Mention your project type and timeline.' },
+      { name: 'years', label: 'Proposed lease duration (years)', type: 'number', min: 1, max: 99, step: 1,
+        value: item.lease.duration_years },
+    ],
+    confirmLabel: 'Send inquiry',
+  });
+  if (!values) return;
   try {
-    const res = await apiFetch('/company/inquiries', {
+    const data = await apiJson('/company/inquiries', {
       method: 'POST',
       body: JSON.stringify({
         listing_id: listingId,
-        message,
-        proposed_lease_years: proposedYears,
+        message: values.message,
+        proposed_lease_years: values.years ? parseInt(values.years, 10) : null,
       }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Inquiry failed');
-    toast(data.message);
-    loadMyInquiries();
-  } catch (e) { toast(e.message); }
-}
+    toast(data.message, 'success');
+    guarded('listings', loadMarketplace);
+    guarded('my-inquiries', loadInquiries);
+  } catch (e) { toast(e.message, 'error'); }
+};
 
-async function loadMyInquiries() {
-  const res = await apiFetch('/company/inquiries');
-  const data = await res.json();
-  const el = document.getElementById('my-inquiries');
-  if (!el) return;
+// ── Inquiries ──
+function renderInquiries(data) {
+  setTabBadge('inquiries', (data.inquiries || []).filter(i => i.status === 'ACCEPTED').length);
   if (!data.count) {
-    el.innerHTML = '<span style="color:var(--text3);font-family:var(--mono);font-size:12px;">No inquiries sent yet</span>';
+    setHTML('my-inquiries', emptyState('No inquiries sent yet', 'Browse the marketplace and express interest in a listing.'));
     return;
   }
-  el.innerHTML = data.inquiries.map(i => `
-    <div class="listing-card">
-      <h3>${i.listing_title || 'Listing #' + i.listing_id}</h3>
-      <div style="font-family:var(--mono);font-size:10px;color:var(--amber);">${i.status}</div>
-      <div style="font-size:12px;margin-top:6px;">${i.message}</div>
-      ${i.landowner_response ? '<div style="font-size:12px;color:var(--green);margin-top:8px;">Response: ' + i.landowner_response + '</div>' : ''}
-      ${i.status === 'ACCEPTED' ? `
-        <div style="margin-top:12px;">
-          <button class="btn btn-outline" onclick="toggleMessages(${i.id})">💬 Messages</button>
-          <div id="msgs-${i.id}" style="display:none;margin-top:8px;">
-            <div class="chat-thread"></div>
-            <div class="chat-input-row">
-              <input class="form-input" id="msg-input-${i.id}" placeholder="Type a message..." onkeydown="if(event.key==='Enter')sendMsgCompany(${i.id})">
-              <button class="btn btn-green" onclick="sendMsgCompany(${i.id})">Send</button>
-            </div>
-          </div>
-        </div>` : ''}
-    </div>`).join('');
+  setHTML('my-inquiries', html`<div class="item-list">${data.inquiries.map(i => html`
+    <article class="listing-card">
+      <div class="item-head"><h3>${i.listing_title || `Listing #${i.listing_id}`}</h3>${pill(i.status)}</div>
+      <div class="item-sub">Sent ${fmtDate(i.created_at)}${i.proposed_lease_years ? ` · ${i.proposed_lease_years} yr lease proposed` : ''}</div>
+      <div class="quote"><small>Your message</small>${i.message}</div>
+      ${i.landowner_response ? html`<div class="quote"><small>Landowner response · ${fmtDate(i.responded_at)}</small>${i.landowner_response}</div>` : ''}
+      ${i.status === 'ACCEPTED' ? chatPanel(i.id) : ''}
+    </article>`)}</div>`);
 }
 
-function initMap(landowners) {
-  if (!map) {
-    map = L.map('company-map').setView([19.15, 72.92], 10);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(map);
-  }
-  markers.forEach(m => map.removeLayer(m));
-  markers = [];
-  landowners.forEach(item => {
-    const m = L.marker([item.land.lat, item.land.lon])
-      .bindPopup(`<b>${item.land.title}</b><br>${item.owner.full_name}<br>Lease: ${item.lease.duration_years} yrs`)
-      .addTo(map);
-    markers.push(m);
-  });
+async function loadInquiries() {
+  setHTML('my-inquiries', loadingState());
+  renderInquiries(await apiJson('/company/inquiries'));
 }
-
-loadListings();
-loadMyInquiries();
 
 // ── Contracts ──
 async function loadContracts() {
-  const el = document.getElementById('my-contracts');
-  if (!el) return;
-  const res = await apiFetch('/company/contracts');
-  const data = await res.json();
+  setHTML('my-contracts', loadingState());
+  const data = await apiJson('/company/contracts');
+  const actionable = data.contracts.filter(c => !c.company_signed || (c.status === 'SIGNED' && c.payment_status === 'UNPAID'));
+  setTabBadge('contracts', actionable.length);
   if (!data.count) {
-    el.innerHTML = '<span style="color:var(--text3);font-family:var(--mono);font-size:12px;">No contracts yet</span>';
+    setHTML('my-contracts', emptyState('No contracts yet', 'A draft contract is generated when a landowner accepts your inquiry.'));
     return;
   }
-  el.innerHTML = data.contracts.map(c => `
-    <div class="contract-card">
-      <span class="contract-status ${c.status}">${c.status}</span>
-      <h3>${c.listing_title || 'Contract #' + c.id}</h3>
-      <div style="font-family:var(--mono);font-size:11px;color:var(--text3);">
-        Landowner: ${c.landowner_name}${c.landowner_org ? ' · ' + c.landowner_org : ''}
+  setHTML('my-contracts', html`<div class="item-list cols-2">${data.contracts.map(c => html`
+    <article class="contract-card">
+      <div class="pill-row">${pill(c.status)} ${pill(c.payment_status)}</div>
+      <h3>${c.listing_title || `Contract #${c.id}`}</h3>
+      <div class="item-sub">Landowner ${c.landowner_name}${c.landowner_org ? ` · ${c.landowner_org}` : ''}</div>
+      <dl class="kv">
+        <div><dt>Area</dt><dd>${fmtNum(c.area_ha)} ha</dd></div>
+        <div><dt>Term</dt><dd>${c.lease_years} yrs</dd></div>
+        <div><dt>Annual</dt><dd>${fmtINR(c.annual_lease_inr)}</dd></div>
+        <div><dt>Total</dt><dd>${fmtINR(c.total_lease_inr)}</dd></div>
+      </dl>
+      <div class="item-body">
+        Landowner: ${c.landowner_signed ? `signed ${fmtDate(c.landowner_signed_at)}` : 'awaiting signature'}<br>
+        You: ${c.company_signed ? `signed ${fmtDate(c.company_signed_at)}` : 'awaiting your signature'}
+        ${c.payment_reference ? html`<br>Payment ref <span class="mono">${c.payment_reference}</span>` : ''}
       </div>
-      <div style="font-size:13px;margin-top:10px;">
-        <strong>${c.area_ha} ha</strong> · ${c.lease_years} years
-        · ₹${(c.annual_lease_inr || 0).toLocaleString('en-IN')}/yr
-        · Total ₹${(c.total_lease_inr || 0).toLocaleString('en-IN')}
+      <div class="btn-row">
+        ${!c.company_signed ? html`<button class="btn btn-green btn-sm" type="button" ${act('signContract', c.id)}>Sign contract</button>` : ''}
+        ${c.status === 'SIGNED' && c.payment_status === 'UNPAID' ? html`<button class="btn btn-amber btn-sm" type="button" ${act('recordPayment', c.id, c.total_lease_inr || 0)}>Record payment</button>` : ''}
+        ${c.has_pdf ? html`<button class="btn btn-outline btn-sm" type="button" ${act('downloadAuthed', `/company/contracts/${c.id}/pdf`, `lease-contract-${c.id}.pdf`)}>Download PDF</button>` : ''}
+        <button class="btn btn-outline btn-sm" type="button" ${act('loadLeaseTimeline', c.id, `lease-timeline-${c.id}`)}>Blockchain audit</button>
       </div>
-      <div style="margin-top:8px;font-size:12px;">
-        Landowner signed: ${c.landowner_signed ? '✓ ' + c.landowner_signed_at : '✗ Pending'}
-        · Company signed: ${c.company_signed ? '✓ ' + c.company_signed_at : '✗ Pending'}
-      </div>
-      <div style="margin-top:6px;">
-        <span class="payment-badge ${c.payment_status}">${c.payment_status}</span>
-        ${c.payment_reference ? ' · Ref: ' + c.payment_reference : ''}
-      </div>
-      <button class="btn btn-outline" style="margin-top:10px;" onclick="loadLeaseTimeline(${c.id}, 'lease-timeline-${c.id}')">View blockchain audit</button>
-      <div id="lease-timeline-${c.id}" style="font-size:11px;margin-top:8px;"></div>
-      <div style="display:flex;gap:8px;margin-top:12px;">
-        ${!c.company_signed ? '<button class="btn btn-green" onclick="signContract(' + c.id + ')">✍ Sign Contract</button>' : ''}
-        ${c.status === 'SIGNED' && c.payment_status === 'UNPAID' ? '<button class="btn btn-amber" onclick="recordPayment(' + c.id + ', ' + c.total_lease_inr + ')">💳 Record Payment</button>' : ''}
-        ${c.has_pdf ? '<a href="' + BACKEND + '/api/company/contracts/' + c.id + '/pdf" target="_blank" class="btn btn-outline">📄 Download PDF</a>' : ''}
-      </div>
-    </div>
-  `).join('');
+      <div id="lease-timeline-${c.id}"></div>
+    </article>`)}</div>`);
 }
 
-window.signContract = async (contractId) => {
-  const name = prompt('Type your full name to digitally sign this contract:', user.full_name);
-  if (!name || name.length < 2) return toast('Name too short');
+window.signContract = async contractId => {
+  const values = await openDialog({
+    title: 'Sign lease contract',
+    description: 'Type your full legal name. It is recorded with a timestamp and printed on the contract PDF.',
+    fields: [
+      { name: 'name', label: 'Full name', required: true, minLength: 2, value: user.full_name },
+      { name: 'agree', label: 'I have read the contract and agree that my typed name is my electronic signature.', type: 'checkbox', required: true },
+    ],
+    confirmLabel: 'Sign contract',
+  });
+  if (!values) return;
   try {
-    const res = await apiFetch(`/company/contracts/${contractId}/sign`, {
+    const data = await apiJson(`/company/contracts/${contractId}/sign`, {
       method: 'POST',
-      body: JSON.stringify({ typed_name: name }),
+      body: JSON.stringify({ typed_name: values.name }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Sign failed');
-    toast(data.message);
-    loadContracts();
-  } catch (e) { toast(e.message); }
+    toast(data.message, 'success');
+    guarded('my-contracts', loadContracts);
+  } catch (e) { toast(e.message, 'error'); }
 };
 
 window.recordPayment = async (contractId, totalAmount) => {
-  const ref = prompt('Payment reference (UPI/NEFT/cheque number):', '');
-  if (!ref || ref.length < 3) return toast('Payment reference too short');
+  const values = await openDialog({
+    title: 'Record payment',
+    description: `Record the ${fmtINR(totalAmount)} lease payment you made offline.`,
+    fields: [
+      { name: 'ref', label: 'Payment reference', required: true, minLength: 3, placeholder: 'UPI / NEFT / cheque number' },
+    ],
+    confirmLabel: 'Record payment',
+    tone: 'amber',
+  });
+  if (!values) return;
   try {
-    const res = await apiFetch(`/company/contracts/${contractId}/pay`, {
+    const data = await apiJson(`/company/contracts/${contractId}/pay`, {
       method: 'POST',
-      body: JSON.stringify({ amount_inr: totalAmount, reference: ref }),
+      body: JSON.stringify({ amount_inr: totalAmount, reference: values.ref }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Payment failed');
-    toast(data.message);
-    loadContracts();
-  } catch (e) { toast(e.message); }
+    toast(data.message, 'success');
+    guarded('my-contracts', loadContracts);
+    guarded('my-credits', loadRetirable);
+  } catch (e) { toast(e.message, 'error'); }
 };
 
-loadContracts();
+// ── Wallet ──
+// Retirements are attributed on-chain to this address. Credits stay in issuer
+// custody either way - without it the event names the platform, not the company.
+async function loadRetireWallet() {
+  const data = await apiJson('/company/wallet');
+  setHTML('retire-wallet', data.using_fallback
+    ? html`Retirements are currently attributed on-chain to the platform issuer ${copyable(data.issuer_fallback, shortHash(data.issuer_fallback))}.
+        Set a company wallet to be named as the beneficiary instead.
+        <div class="btn-row"><button class="btn btn-outline btn-sm" type="button" ${act('setRetireWallet')}>Set company wallet</button></div>`
+    : html`On-chain beneficiary: ${copyable(data.wallet_address)}
+        <div class="btn-row"><button class="btn btn-outline btn-sm" type="button" ${act('setRetireWallet')}>Change wallet</button></div>`);
+}
 
-document.getElementById('btn-serial')?.addEventListener('click', async () => {
-  const serial = document.getElementById('serial-lookup').value.trim();
-  const el = document.getElementById('serial-result');
-  if (!serial) return toast('Enter a serial');
-  el.style.display = 'block';
-  el.textContent = 'Looking up…';
+window.setRetireWallet = async () => {
+  const values = await openDialog({
+    title: 'Company wallet',
+    description: 'Credits stay in issuer custody. This address is only used to name your company as beneficiary in on-chain retirement events.',
+    fields: [{ name: 'address', label: 'Wallet address', required: true, placeholder: '0x…', help: '42-character Ethereum address starting with 0x.' }],
+    confirmLabel: 'Save wallet',
+  });
+  if (!values) return;
   try {
-    const res = await fetch(`${API}/registry/credits/${encodeURIComponent(serial)}`);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Not found');
-    el.textContent = [
-      `Status: ${data.status}`,
-      `Registry: ${data.registry}`,
-      `Methodology: ${data.methodology || '—'}`,
-      `Listing: ${data.listing_title || '—'}`,
-      `Verified: ${data.verified_annual_tco2e ?? '—'} tCO₂e/yr`,
-      `Issued total: ${data.issued_total_tco2e ?? '—'} tCO₂e`,
-      `VVB: ${data.verifier_name || '—'}`,
-      `Issued at: ${data.issued_at || '—'}`,
-      '',
-      data.disclaimer,
-    ].join('\n');
-  } catch (e) { el.textContent = e.message; }
-});
+    const data = await apiJson('/company/wallet', {
+      method: 'PATCH',
+      body: JSON.stringify({ wallet_address: values.address }),
+    });
+    toast(data.message, 'success');
+    guarded('retire-wallet', loadRetireWallet);
+  } catch (e) { toast(e.message, 'error'); }
+};
 
-// ── Messaging (with auto-refresh polling) ──
-const _msgPollers = {};
-
-window.toggleMessages = async (inquiryId) => {
-  const el = document.getElementById(`msgs-${inquiryId}`);
-  if (!el) return;
-  if (el.style.display === 'block') {
-    el.style.display = 'none';
-    if (_msgPollers[inquiryId]) { clearInterval(_msgPollers[inquiryId]); delete _msgPollers[inquiryId]; }
+// ── Retirement ──
+// Retiring burns the credits on-chain: permanent, and never resold.
+async function loadRetirable() {
+  setHTML('my-credits', loadingState());
+  const data = await apiJson('/company/retirable');
+  if (!data.count) {
+    setHTML('my-credits', emptyState('No credits available to retire',
+      'You need a paid lease contract on a listing whose credits have been issued.'));
     return;
   }
-  el.style.display = 'block';
-  await refreshMessages(inquiryId);
-  // Poll every 10 seconds for new messages while panel is open
-  if (!_msgPollers[inquiryId]) {
-    _msgPollers[inquiryId] = setInterval(() => refreshMessages(inquiryId), 10000);
+  setHTML('my-credits', html`
+    <div class="kpis"><div class="kpi"><div class="kpi-label">Available to retire</div>
+      <div class="kpi-value good">${fmtNum(data.total_remaining_tco2e)}</div><div class="kpi-hint">tCO₂e across ${data.count} project(s)</div></div></div>
+    <div class="item-list">${data.retirable.map(r => html`
+      <article class="listing-card" id="retirable-${r.listing_id}">
+        <div class="item-head"><h3>${r.listing_title || `Listing #${r.listing_id}`}</h3>${r.remaining_tco2e > 0 ? pill('ISSUED') : pill('RETIRED', 'Fully retired')}</div>
+        <div class="item-sub">${r.registry_label || r.registry || '—'} · ${r.methodology || '—'}<br>Serial ${copyable(r.registry_serial_number)}</div>
+        <dl class="kv">
+          <div><dt>Issued</dt><dd>${fmtNum(r.issued_total_tco2e)}</dd></div>
+          <div><dt>Retired</dt><dd>${fmtNum(r.retired_tco2e)}</dd></div>
+          <div><dt>Remaining</dt><dd class="good">${fmtNum(r.remaining_tco2e)} tCO₂e</dd></div>
+        </dl>
+        ${r.remaining_tco2e > 0 ? html`
+          <form class="issuance-form" ${submitAct('retireCredits', r.listing_id)}>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="ret-amt-${r.listing_id}">Amount (tCO₂e) *</label>
+                <input class="form-input" type="number" min="1" step="1" max="${r.remaining_tco2e}" id="ret-amt-${r.listing_id}" required placeholder="e.g. 100">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="ret-ben-${r.listing_id}">Beneficiary *</label>
+                <input class="form-input" id="ret-ben-${r.listing_id}" required minlength="2" value="${user.organization || user.full_name || ''}" placeholder="Who claims this offset">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ret-why-${r.listing_id}">Claim / reason</label>
+              <input class="form-input" id="ret-why-${r.listing_id}" placeholder="e.g. FY26 scope 1 offset">
+            </div>
+            <button class="btn btn-green" type="submit">Retire credits</button>
+          </form>` : ''}
+      </article>`)}</div>`);
+}
+
+window.retireCredits = async (listingId, form) => {
+  if (!form.reportValidity()) return;
+  const amount = parseFloat(document.getElementById(`ret-amt-${listingId}`).value);
+  const beneficiary = document.getElementById(`ret-ben-${listingId}`).value.trim();
+  const reason = document.getElementById(`ret-why-${listingId}`).value.trim();
+  const ok = await confirmDialog({
+    title: 'Retire credits',
+    description: `Retire ${fmtNum(amount)} tCO₂e on behalf of ${beneficiary}.`,
+    warning: 'Retired credits are burned on-chain. This is permanent and cannot be undone.',
+    confirmLabel: 'Retire permanently',
+  });
+  if (!ok) return;
+  await withBusy(form.querySelector('button[type=submit]'), 'Retiring on-chain', async () => {
+    try {
+      const data = await apiJson('/company/retirements', {
+        method: 'POST',
+        body: JSON.stringify({
+          listing_id: listingId,
+          amount_tco2e: amount,
+          beneficiary_name: beneficiary,
+          reason: reason || undefined,
+        }),
+      });
+      toast(data.message, 'success');
+      guarded('my-credits', loadRetirable);
+      guarded('my-retirements', loadMyRetirements);
+    } catch (e) { toast(e.message, 'error'); }
+  });
+};
+
+async function loadMyRetirements() {
+  setHTML('my-retirements', loadingState());
+  const data = await apiJson('/company/retirements');
+  if (!data.count) {
+    setHTML('my-retirements', emptyState('No retirements yet'));
+    return;
   }
+  setHTML('my-retirements', html`
+    <p class="section-lead">Total retired: <strong>${fmtNum(data.total_retired_tco2e)} tCO₂e</strong></p>
+    <div class="item-list cols-2">${data.retirements.map(r => html`
+      <article class="contract-card">
+        <div class="pill-row">${pill(r.status)}</div>
+        <h3>${fmtNum(r.amount_tco2e)} tCO₂e · ${r.beneficiary_name}</h3>
+        <dl class="kv">
+          <div><dt>Certificate</dt><dd>${copyable(r.certificate_id)}</dd></div>
+          <div><dt>Retired</dt><dd>${fmtDate(r.retired_at)}</dd></div>
+        </dl>
+        <div class="item-body">
+          Project: ${r.listing_title || `Listing #${r.listing_id}`}<br>
+          Source serial: ${copyable(r.registry_serial_number)}
+          ${r.reason ? html`<br>Claim: ${r.reason}` : ''}<br>
+          ${r.tx_hash ? html`Tx ${copyable(r.tx_hash, shortHash(r.tx_hash))} · block #${r.block_number}` : html`<span class="muted">Not yet on-chain</span>`}
+        </div>
+        ${r.has_certificate ? html`<div class="btn-row"><button class="btn btn-outline btn-sm" type="button"
+          ${act('downloadAuthed', `/company/retirements/${r.id}/certificate`, `retirement-${r.certificate_id || r.id}.pdf`)}>Download certificate</button></div>` : ''}
+      </article>`)}</div>`);
+}
+
+// ── Registry lookup ──
+document.getElementById('serial-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const serial = document.getElementById('serial-lookup').value.trim();
+  if (!serial) return;
+  const btn = document.getElementById('btn-serial');
+  await withBusy(btn, 'Looking up', async () => {
+    try {
+      const res = await fetch(`${API}/registry/credits/${encodeURIComponent(serial)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(apiErrorMessage(data, 'Serial not found'));
+      setHTML('serial-result', html`
+        <article class="listing-card">
+          <div class="item-head"><h3>${data.listing_title || serial}</h3>${pill(data.status)}</div>
+          <div class="item-sub">${data.registry} · ${data.methodology || '—'} · VVB ${data.verifier_name || '—'}</div>
+          <dl class="kv">
+            <div><dt>Verified</dt><dd>${fmtNum(data.verified_annual_tco2e)} tCO₂e/yr</dd></div>
+            <div><dt>Issued total</dt><dd>${fmtNum(data.issued_total_tco2e)}</dd></div>
+            ${data.retired_tco2e != null ? html`<div><dt>Retired</dt><dd>${fmtNum(data.retired_tco2e)}</dd></div>` : ''}
+            ${data.remaining_tco2e != null ? html`<div><dt>Remaining</dt><dd class="good">${fmtNum(data.remaining_tco2e)}</dd></div>` : ''}
+            <div><dt>Issued</dt><dd>${fmtDate(data.issued_at)}</dd></div>
+          </dl>
+          ${data.disclaimer ? html`<div class="analysis-note">${data.disclaimer}</div>` : ''}
+        </article>`);
+    } catch (err) {
+      setHTML('serial-result', emptyState(err.message === 'Failed to fetch' ? backendUnreachableMessage() : err.message));
+    }
+  });
+});
+
+// ── Messaging (polls while a thread is open) ──
+const _msgPollers = {};
+
+function chatPanel(id) {
+  return html`
+    <div class="btn-row"><button class="btn btn-outline btn-sm" type="button" ${act('toggleMessages', id)} aria-controls="msgs-${id}">Messages</button></div>
+    <div id="msgs-${id}" class="chat-panel" hidden>
+      <div class="chat-thread" aria-live="polite"></div>
+      <form class="chat-input-row" ${submitAct('sendMsg', id)}>
+        <label class="sr-only" for="msg-input-${id}">Message</label>
+        <input class="form-input" id="msg-input-${id}" placeholder="Type a message…" maxlength="2000" autocomplete="off">
+        <button class="btn btn-green" type="submit">Send</button>
+      </form>
+    </div>`;
+}
+
+window.toggleMessages = async inquiryId => {
+  const el = document.getElementById(`msgs-${inquiryId}`);
+  if (!el) return;
+  el.hidden = !el.hidden;
+  if (el.hidden) {
+    clearInterval(_msgPollers[inquiryId]);
+    delete _msgPollers[inquiryId];
+    return;
+  }
+  await refreshMessages(inquiryId);
+  _msgPollers[inquiryId] ??= setInterval(() => refreshMessages(inquiryId), 10000);
 };
 
 async function refreshMessages(inquiryId) {
-  const el = document.getElementById(`msgs-${inquiryId}`);
-  if (!el) return;
+  const thread = document.querySelector(`#msgs-${inquiryId} .chat-thread`);
+  if (!thread) {
+    clearInterval(_msgPollers[inquiryId]);
+    delete _msgPollers[inquiryId];
+    return;
+  }
   try {
-    const res = await apiFetch(`/company/inquiries/${inquiryId}/messages`);
-    const data = await res.json();
-    const thread = el.querySelector('.chat-thread');
-    if (thread) {
-      thread.innerHTML = data.messages.length
-        ? data.messages.map(m => `
-          <div class="chat-msg ${m.sender_role}">
-            <div class="chat-meta">${m.sender_role} · ${m.created_at ? new Date(m.created_at).toLocaleString() : ''}</div>
-            ${m.body}
-          </div>`).join('')
-        : '<span style="color:var(--text3);font-family:var(--mono);font-size:11px;">No messages yet</span>';
-      thread.scrollTop = thread.scrollHeight;
-    }
+    const data = await apiJson(`/company/inquiries/${inquiryId}/messages`);
+    const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40;
+    setHTML(thread, data.messages.length
+      ? data.messages.map(m => html`
+        <div class="chat-msg ${m.sender_role} ${m.sender_role === 'company' ? 'mine' : ''}">
+          <div class="chat-meta">${m.sender_role === 'company' ? 'You' : 'Landowner'} · ${fmtDate(m.created_at)}</div>${m.body}
+        </div>`)
+      : html`<span class="muted">No messages yet. Say hello.</span>`);
+    if (atBottom) thread.scrollTop = thread.scrollHeight;
   } catch (e) { console.error(e); }
 }
 
-window.sendMsgCompany = async (inquiryId) => {
+window.sendMsg = async inquiryId => {
   const input = document.getElementById(`msg-input-${inquiryId}`);
-  if (!input || !input.value.trim()) return toast('Enter a message');
-  try {
-    const res = await apiFetch(`/company/inquiries/${inquiryId}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ body: input.value.trim() }),
-    });
-    if (!res.ok) throw new Error((await res.json()).detail || 'Failed');
-    input.value = '';
-    await refreshMessages(inquiryId);
-  } catch (e) { toast(e.message); }
+  const body = input?.value.trim();
+  if (!body) return;
+  const btn = input.form.querySelector('button');
+  await withBusy(btn, 'Sending', async () => {
+    try {
+      await apiJson(`/company/inquiries/${inquiryId}/messages`, { method: 'POST', body: JSON.stringify({ body }) });
+      input.value = '';
+      await refreshMessages(inquiryId);
+      const thread = document.querySelector(`#msgs-${inquiryId} .chat-thread`);
+      if (thread) thread.scrollTop = thread.scrollHeight;
+    } catch (e) { toast(e.message, 'error'); }
+  });
 };
+
+guarded('listings', loadMarketplace);
+guarded('my-inquiries', loadInquiries);
+guarded('my-contracts', loadContracts);
+guarded('retire-wallet', loadRetireWallet);
+guarded('my-credits', loadRetirable);
+guarded('my-retirements', loadMyRetirements);

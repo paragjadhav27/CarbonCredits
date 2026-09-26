@@ -3,7 +3,7 @@
 > **Purpose:** Mumbai / Thane carbon credit marketplace demo with real satellite data where available, role-based portals, and a landowner → verification → listing → company workflow.
 
 **Repo:** https://github.com/FinalYearProject-CarbonCredits/CarbonCredits  
-**Last major update:** Local Hardhat blockchain layer, registry + lease milestones, and end-to-end demo workflow validation
+**Last major update:** Full carbon credit retirement workflow — on-chain burn with beneficiary attribution, retirement certificates, and public verification
 
 ## Current status snapshot
 
@@ -12,26 +12,28 @@
 - Web3-backed mint, trade, and lease milestone recording through `backend/services/blockchain.py`
 - SQLite + chain tx metadata (`tx_hash`, `block_number`) for chain-backed row creation
 - Landowner document upload, admin verification, KYC flow, lease inquiry, and contract signing/payment
-- Blockchain status and recent-event APIs for the frontend
+- Blockchain status, token supply, and recent-event APIs for the frontend
+- Full credit retirement workflow: entitlement, on-chain burn, certificate, public lookup
 - UI fixes for persistent carbon analysis results and boundary area display
 
 🔜 Planned / future work
-- Full credit retirement workflow in the portal and backend
-- Stronger wallet ownership flow beyond demo issuer fallback
-- Replace remaining static market panels with live data or clearer demo labeling
-- More production-ready deployment tooling (Docker, CI, monitoring, migration tooling)
+- Stronger wallet ownership flow beyond demo issuer fallback (companies can record a
+  wallet address, but credits remain in issuer custody — no user-held keys)
+- Monitoring / alerting and a proper migration tool (Alembic) for PostgreSQL deployments
+- Redis-backed rate limits for multi-worker deployments
 
 ---
 
 ## How to Run
 
-Two terminals are required — **different folders, different commands**:
+| Option | Command | URL |
+|--------|---------|-----|
+| **Docker (everything)** | `docker compose up --build` | http://localhost:8000 |
+| **Local** | `cd backend && python main.py` (Hardhat node + deploy per `start.md`) | http://127.0.0.1:8000 |
 
-| | Backend | Frontend |
-|---|---------|----------|
-| **Folder** | `backend/` | `frontend/` |
-| **Command** | `python main.py` | `python -m http.server 8080 --bind 127.0.0.1` |
-| **URL** | http://127.0.0.1:8000/docs | http://127.0.0.1:8080/login.html |
+The backend serves the frontend itself (same origin), which the cookie sessions, CSRF
+check and CSP rely on. `PORT=8001 python main.py` / `APP_PORT=8010 docker compose up`
+if port 8000 is taken. A separate static server on 5500/8080 still works in dev.
 
 **Demo logins:**
 
@@ -91,6 +93,10 @@ Two terminals are required — **different folders, different commands**:
 | Registry serial lookup | `GET /api/registry/credits/{serial}` | Public issued-credit lookup |
 | Threaded messaging | `GET/POST /api/company/inquiries/{id}/messages` | Chat UI with auto-refresh polling |
 | Lease contracts | `GET /api/company/contracts`, `POST .../sign`, `POST .../pay` | Sign + pay + download PDF |
+| Retirable credits | `GET /api/company/retirable` | Remaining tCO₂e per leased listing |
+| Retire credits | `POST /api/company/retirements` | Burns CCT on-chain, issues certificate |
+| Retirement history | `GET /api/company/retirements`, `GET .../certificate` | Certificate cards + PDF download |
+| Beneficiary wallet | `GET/PATCH /api/company/wallet` | Names the company in the on-chain event |
 
 ### 5. Admin portal
 
@@ -101,6 +107,7 @@ Two terminals are required — **different folders, different commands**:
 | Credit issuance queue | `GET/PATCH /api/admin/verification/*` | Assign VVB → verify → issue serial |
 | All users | `GET /api/admin/users` | User list |
 | Lease inquiries monitor | `GET /api/admin/inquiries` | Inquiry queue |
+| Credit retirement log | `GET /api/admin/retirements` | Read-only platform-wide retirement log |
 
 ### 6. Carbon / biomass pipeline
 
@@ -133,7 +140,8 @@ Two terminals are required — **different folders, different commands**:
 | `LeaseContract` | lease_contracts | Contract PDF, e-sign, payment tracking |
 | `InquiryMessage` | inquiry_messages | Threaded chat messages |
 | `RefreshToken` | refresh_tokens | JWT refresh token rotation |
-| `CreditIssuance` | credit_issuances | Verra/GS verification & issuance trail |
+| `CreditIssuance` | credit_issuances | Verra/GS verification & issuance trail (+ mint `tx_hash`, `minted_cct`) |
+| `CreditRetirement` | credit_retirements | Permanent offset claims, burn tx + certificate |
 | Legacy | projects, credits, trades, ndvi_records | Public demo dashboard |
 
 **Storage:** SQLite (default) or PostgreSQL via `DATABASE_URL` env var  
@@ -224,6 +232,42 @@ All portal carbon figures start labelled **PRELIMINARY**. After admin records th
 | Fallback | Original NDVI power-law if the model file is missing |
 | Pipeline | In-parcel GEDI used when present; otherwise AGBD-Lite RF (+ nearby GEDI prior) |
 
+### 16. Carbon credit retirement
+
+Retirement is what turns an issued credit into a claimed offset: the units are
+permanently removed from circulation so they cannot be resold or double-counted.
+
+| Component | Details |
+|-----------|--------|
+| Entitlement | Company holds a **PAID** `LeaseContract` on a listing whose `CreditIssuance` is **ISSUED**. Pool per listing = `issued_total_tco2e` minus everything already retired against it |
+| Minting | When admin marks an issuance `ISSUED`, matching CCT is minted into issuer custody (`minted_cct`, `tx_hash`) — without this there would be no tokens to burn |
+| On-chain burn | `CarbonCreditToken.retireFor(beneficiary, amount)` (`onlyOwner`) burns from issuer custody but emits `CreditRetired(beneficiary, amount)`, mirroring how `recordTrade` / `recordLeaseMilestone` pass the real actor in |
+| Custody model | Credits stay custodial at the issuer address. A company records a wallet via `PATCH /api/company/wallet` purely to be **named** in the event — it never holds or signs anything. With no wallet set, attribution falls back to the issuer |
+| Unit convention | 1 CCT base unit = 1 tCO₂e, matching the existing mint path (no 1e18 scaling) |
+| Failure handling | DB row is written first, then the chain call; `db.rollback()` + 502 on `ChainUnavailableError`, so a burn never happens without a record |
+| Certificate | `retirement_certificate_{id}.pdf` via reportlab → `backend/data/certificates/` |
+| Public verification | `GET /api/registry/retirements/{certificate_id}` (unauthenticated); `GET /api/registry/credits/{serial}` now also reports `retired_tco2e` / `remaining_tco2e` |
+| Honesty | A CarbonChain tracking record, not a Verra/Gold Standard registry retirement. `certificate_id` is a CarbonChain identifier; real retirement still happens in the registry's own system |
+| Status flow | `PENDING` → `RETIRED` (or `FAILED`) |
+
+### 17. Portal UI/UX & frontend hardening
+
+| Component | Details |
+|-----------|--------|
+| Shared UI kit | `frontend/js/ui.js` + `frontend/css/portal.css`: tabs (URL-hash state), status pills, modal dialogs, loading/empty/error states with Retry, copy-to-clipboard |
+| XSS protection | All server data rendered through the `html` tagged template, which escapes every interpolated value |
+| Downloads | Contract PDFs and certificates fetched with the bearer token (`downloadAuthed`). Plain links used to return 401 |
+| Irreversible actions | Retire, issue, sign and reject use confirmation dialogs; buttons lock while requests run so double-clicks can't double-submit |
+| Portals | Tabbed layout. Landowner onboarding stepper, admin KPI overview, company marketplace search/filter/sort + map focus |
+| Login | Sign-in and self-service registration (landowner/company), password visibility toggle, one-click demo accounts |
+| Backend | Registration requires 8+ char passwords (organisation required for companies); security headers middleware; login throttle (5 failures / 15 min → 429) |
+| Sessions | httpOnly `SameSite=Strict` cookies (`cc_access`, `cc_refresh` scoped to `/api/auth`); Bearer tokens still accepted for API clients |
+| CSRF | `CSRFMiddleware`: cookie-authenticated writes need `X-Requested-With: CarbonChain` |
+| CSP | Sent on every page the backend serves; no inline scripts or handlers remain (`data-action` dispatch in `ui.js`) |
+| Endpoint auth | `/api/credits/mint`, project create/update/delete and `/api/ndvi/refresh` need admin; `/api/trades` POST needs company or admin (all were previously open) |
+| NDVI | Unmeasured zones are `NULL` (was a 0.0 placeholder shown as bare ground); refresh populates real MODIS values |
+| Calculator | `POST /api/calculator/recommend` (`services/recommendations.py`) replaced a browser-side Anthropic call; Claude via the SDK with structured outputs, 10 calls/IP/hour, rule-based fallback |
+
 ---
 
 ## What Is Real vs Static (Demo)
@@ -239,16 +283,16 @@ All portal carbon figures start labelled **PRELIMINARY**. After admin records th
 - Auth, KYC, listings, inquiries → SQLite
 - Dashboard project counts → aggregated from DB
 
-### Static / simulated (demo UI only)
+### Static / indicative (clearly labelled in the UI)
 
-- Hero stats (14.2M tCO₂, ₹847Cr, etc.) → hardcoded HTML
-- Chart time series → random `genData()` in `app.js`
-- Live activity feed → rotating fake messages
-- Blockchain visual chain → real local Hardhat mint, trade, and lease-milestone events
-- Order book / DEX liquidity → static HTML
-- CCT price ₹1,240 → hardcoded default
+- CCT price ₹1,240 → fixed indicative reference price (no live market feed); labelled everywhere it appears
 - Project `claimed_co2` → `area × 3.2` heuristic in seed
 - PACT evaluation on some projects → demo scores
+- Calculator offset plan → Claude when `ANTHROPIC_API_KEY` is set, otherwise rule-based; the UI says which
+
+Removed (previously invented): hero stats, random-number charts, rotating activity feed,
+satellite pass/scan counts, order book, liquidity pools, "24h volume" and price-change figures.
+The public dashboard now reads everything from `GET /api/dashboard`.
 
 ---
 
@@ -276,20 +320,20 @@ All portal carbon figures start labelled **PRELIMINARY**. After admin records th
 
 | Item | Status |
 |------|--------|
-| Wire all trading UI to backend | Execute trade done; order book still static |
+| Wire all trading UI to backend | Done — trades, volume and recent-trades table are live; no simulated order book |
 | Real blockchain integration | Local Hardhat/Web3 integration complete for mint, trade, and lease milestones |
-| Mobile-responsive portal polish | Basic layout only |
+| Mobile-responsive portal polish | Done — tabbed portals, tested at 390px and 1366px |
 | Email alerts (KYC approved, inquiry received) | Not built |
-| Admin dashboard analytics | Lists only, no charts |
+| Admin dashboard analytics | KPI overview of work queues + totals; no time-series charts yet |
 
 ### Backend / DevOps gaps
 
 | Item | Status |
 |------|--------|
-| Automated tests | None |
-| CI/CD pipeline | None |
-| Docker / deployment config | None |
-| Rate limiting & API keys | None |
+| Automated tests | pytest suite (41 tests): auth roles + hardening, cookie sessions/CSRF/CSP, land registration, issuance, lease rollback, retirement, calculator |
+| CI/CD pipeline | GitHub Actions (`.github/workflows/ci.yml`): pytest, Hardhat tests, frontend JS syntax check. No deploy stage |
+| Docker / deployment config | `Dockerfile`, `blockchain/Dockerfile`, `docker-compose.yml` (chain → deploy → app), verified end to end |
+| Rate limiting & API keys | Failed-login throttle per IP + email (`services/rate_limit.py`, in-memory). No general API rate limit |
 | File storage (S3) for documents | Local filesystem only |
 | GEDI HDF5 direct parse | CMR/vector fallback only; often 0 footprints |
 
@@ -315,8 +359,16 @@ Landowner                    Admin                      Company
     │◄──── Lease inquiry ──────┼───────────────────────────┤
     ├─ Accept / decline ───────┤                           │
     ├─ Submit for issuance ────►│ Assign VVB → verify → issue│
+    │                          │  (mints CCT to issuer)    │
     │                          ├─ Monitor inquiries         │
+    │                          │                           ├─ Retire credits
+    │                          │                           │  (burns CCT on-chain,
+    │                          │                           │   issues certificate)
+    │                          └─ Retirement log            │
 ```
+
+**Blockers for retirement:** company holds a PAID lease contract on a listing
+whose issuance is `ISSUED`, and the requested amount fits the remaining pool.
 
 **Blockers for listing:** land `VERIFIED` + KYC `VERIFIED`  
 **Blockers for company view:** owner KYC `VERIFIED` + listing `active`
@@ -334,13 +386,18 @@ CarbonCredits/
 │   ├── database.py             ← SQLAlchemy engine
 │   ├── migrate.py              ← schema migrations
 │   ├── seed_users.py           ← demo accounts
-│   ├── models/                 ← DB models (incl. credit_issuance)
+│   ├── models/                 ← DB models (incl. credit_issuance, credit_retirement)
 │   ├── routes/                 ← API routers (incl. registry.py)
 │   ├── services/               ← business + satellite logic + agbd_lite_model.json
+│   ├── tests/                  ← pytest suite (incl. test_retirement.py)
 │   └── scripts/
 │       ├── validate_gedi.py
 │       ├── train_agbd_lite.py
 │       └── backup_db.py
+├── blockchain/
+│   ├── contracts/               ← CarbonCreditToken.sol (mint/retire/retireFor), CarbonRegistry.sol
+│   ├── scripts/deploy.js        ← deploys + exports ABI/addresses into backend/services/contracts/
+│   └── test/                    ← hardhat contract tests
 └── frontend/
     ├── index.html              ← public demo
     ├── login.html              ← portal entry

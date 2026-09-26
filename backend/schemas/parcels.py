@@ -24,7 +24,8 @@ class ParcelResponse(BaseModel):
     created_at: Optional[str]
 
     class Config:
-        from_attributes = True
+        orm_mode = True        # pydantic v1 spelling (the installed version)
+        from_attributes = True  # pydantic v2 spelling, kept for a future upgrade
 
 
 class AnalyzeRequest(BaseModel):

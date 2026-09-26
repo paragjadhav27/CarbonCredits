@@ -1,6 +1,8 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -17,6 +19,10 @@ from schemas.auth import (
 )
 from services.auth import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
+    REFRESH_COOKIE,
+    clear_session_cookies,
+    is_browser_client,
+    set_session_cookies,
     authenticate_user,
     create_access_token,
     create_refresh_token,
@@ -27,6 +33,7 @@ from services.auth import (
     revoke_refresh_token,
     verify_refresh_token,
 )
+from services.rate_limit import login_throttle
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
@@ -52,16 +59,16 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
     return {"message": "Registration successful", "user_id": user.id}
 
 
-@router.post("/login", response_model=TokenResponse)
-def login_json(data: UserLogin, db: Session = Depends(get_db)):
-    user = authenticate_user(db, data.email.lower(), data.password)
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+def _token_response(request: Request, response: Response, user: User, db: Session) -> TokenResponse:
+    """Browsers get httpOnly cookies; API clients get the tokens in the body."""
     access_token = create_access_token(user.id, user.role, user.email)
     raw_refresh, _ = create_refresh_token(db, user.id)
+    browser = is_browser_client(request)
+    if browser:
+        set_session_cookies(response, access_token, raw_refresh)
     return TokenResponse(
-        access_token=access_token,
-        refresh_token=raw_refresh,
+        access_token=None if browser else access_token,
+        refresh_token=None if browser else raw_refresh,
         expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         role=user.role,
         full_name=user.full_name,
@@ -69,50 +76,67 @@ def login_json(data: UserLogin, db: Session = Depends(get_db)):
     )
 
 
-@router.post("/token", response_model=TokenResponse)
-def login_form(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = authenticate_user(db, form.username.lower(), form.password)
+def _login(request: Request, response: Response, email: str, password: str, db: Session) -> TokenResponse:
+    email = email.lower()
+    client_ip = request.client.host if request.client else "unknown"
+    throttle_key = (client_ip, email)
+    wait = login_throttle.retry_after(throttle_key)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed sign-in attempts. Try again in {max(1, wait // 60)} minute(s).",
+            headers={"Retry-After": str(wait)},
+        )
+    user = authenticate_user(db, email, password)
     if not user:
+        login_throttle.record(throttle_key)
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    access_token = create_access_token(user.id, user.role, user.email)
-    raw_refresh, _ = create_refresh_token(db, user.id)
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=raw_refresh,
-        expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        role=user.role,
-        full_name=user.full_name,
-        user_id=user.id,
-    )
+    login_throttle.reset(throttle_key)
+    return _token_response(request, response, user, db)
 
 
-@router.post("/refresh", response_model=TokenResponse)
-def refresh_token(body: RefreshRequest, db: Session = Depends(get_db)):
-    """Exchange a valid refresh token for a new access + refresh token pair (rotation)."""
-    user = verify_refresh_token(db, body.refresh_token)
+@router.post("/login", response_model=TokenResponse, response_model_exclude_none=True)
+def login_json(data: UserLogin, request: Request, response: Response, db: Session = Depends(get_db)):
+    return _login(request, response, data.email, data.password, db)
+
+
+@router.post("/token", response_model=TokenResponse, response_model_exclude_none=True)
+def login_form(
+    request: Request,
+    response: Response,
+    form: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    return _login(request, response, form.username, form.password, db)
+
+
+@router.post("/refresh", response_model=TokenResponse, response_model_exclude_none=True)
+def refresh_token(
+    request: Request,
+    response: Response,
+    body: Optional[RefreshRequest] = None,
+    db: Session = Depends(get_db),
+):
+    """Exchange a valid refresh token (body or cookie) for a new token pair (rotation)."""
+    raw = (body.refresh_token if body else None) or request.cookies.get(REFRESH_COOKIE)
+    user = verify_refresh_token(db, raw) if raw else None
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
-
-    # Revoke old refresh token (rotation)
-    revoke_refresh_token(db, body.refresh_token)
-
-    # Issue new tokens
-    access_token = create_access_token(user.id, user.role, user.email)
-    raw_refresh, _ = create_refresh_token(db, user.id)
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=raw_refresh,
-        expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        role=user.role,
-        full_name=user.full_name,
-        user_id=user.id,
-    )
+    revoke_refresh_token(db, raw)
+    return _token_response(request, response, user, db)
 
 
 @router.post("/logout")
-def logout(body: LogoutRequest, db: Session = Depends(get_db)):
-    """Revoke the given refresh token."""
-    revoked = revoke_refresh_token(db, body.refresh_token)
+def logout(
+    request: Request,
+    response: Response,
+    body: Optional[LogoutRequest] = None,
+    db: Session = Depends(get_db),
+):
+    """Revoke the refresh token (body or cookie) and clear the session cookies."""
+    raw = (body.refresh_token if body else None) or request.cookies.get(REFRESH_COOKIE)
+    revoked = revoke_refresh_token(db, raw) if raw else False
+    clear_session_cookies(response)
     return {"message": "Logged out" if revoked else "Token not found or already revoked"}
 
 

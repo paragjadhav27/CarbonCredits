@@ -3,164 +3,216 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CarbonChain — Landowner Portal</title>
+  <title>Landowner Portal · CarbonChain</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23080d0a%27/%3E%3Cpath d=%27M16 5c-6 5-9 10-9 14a9 9 0 0 0 18 0c0-4-3-9-9-14z%27 fill=%27%2322c55e%27/%3E%3C/svg%3E">
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
   <link rel="stylesheet" href="css/auth.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css" />
   <link rel="stylesheet" href="css/map.css">
+  <link rel="stylesheet" href="css/portal.css">
 </head>
 <body>
-  <div id="toast"></div>
-  <nav class="portal-nav">
-    <div>
-      <div class="portal-nav-title">Landowner Portal</div>
+  <div id="toast" aria-live="polite"></div>
+  <header class="portal-nav">
+    <a class="portal-brand" href="#overview">
+      <span class="logo">CARBON<span>CHAIN</span></span>
+      <span class="portal-nav-title">Landowner Portal</span>
+    </a>
+    <div class="portal-nav-actions">
       <div class="portal-nav-user" id="nav-user"></div>
+      <a href="index.html" class="btn btn-outline btn-sm">Public site</a>
+      <button class="btn btn-outline btn-sm" type="button" data-action="logout">Sign out</button>
     </div>
-    <div style="display:flex;gap:10px;">
-      <a href="index.html" class="btn btn-outline">Public Demo</a>
-      <button class="btn btn-outline" onclick="logout()">Logout</button>
-    </div>
-  </nav>
+  </header>
 
-  <div class="portal-body">
-    <div id="kyc-badge" class="kyc-badge not-started">KYC: Loading...</div>
-
-    <!-- STEP 1: Register land -->
-    <div class="card" style="margin-bottom:20px;">
-      <div class="card-title">// Step 1 — Register Your Land (Document + Exact Boundary)</div>
-      <p style="font-size:13px;color:var(--text2);margin-bottom:16px;">
-        Trace your <strong>exact land boundary</strong> on the map. Area and coordinates are computed automatically —
-        you cannot enter them manually. Upload your official land document (7/12, sale deed, etc.).
-      </p>
-
-      <div class="portal-grid">
-        <div>
-          <div class="form-group">
-            <label class="form-label">Survey / Gat Number *</label>
-            <input class="form-input" id="survey-number" placeholder="As on land document">
-          </div>
-          <div class="form-group">
-            <label class="form-label">Plot / Khasra Number *</label>
-            <input class="form-input" id="plot-number" placeholder="As on land document">
-          </div>
-          <div class="form-group">
-            <label class="form-label">Village *</label>
-            <input class="form-input" id="village" placeholder="e.g. Yeoor">
-          </div>
-          <div class="form-group">
-            <label class="form-label">Taluka *</label>
-            <input class="form-input" id="taluka" placeholder="e.g. Thane">
-          </div>
-          <div class="form-group">
-            <label class="form-label">District *</label>
-            <input class="form-input" id="district" value="Thane" placeholder="e.g. Thane">
-          </div>
-          <div class="form-group">
-            <label class="form-label">Document Type *</label>
-            <select class="form-select" id="document-type">
-              <option value="7_12_extract">7/12 Extract (Saat Baara Utara)</option>
-              <option value="sale_deed">Sale Deed</option>
-              <option value="mutation_entry">Mutation Entry</option>
-              <option value="survey_settlement">Survey Settlement Record</option>
-              <option value="property_card">Property Card</option>
-              <option value="other">Other Official Record</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Area on Document (hectares) *</label>
-            <input class="form-input" id="declared-area" type="number" step="0.01" min="0.01" placeholder="From your land document">
-            <div style="font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:4px;">
-              Must match your uploaded document. Admin cross-checks against map-drawn area.
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Upload Land Document * (PDF/JPG/PNG, max 10MB)</label>
-            <input class="form-input" id="land-document" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp">
-          </div>
-        </div>
-
-        <div>
-          <div style="display:flex;gap:10px;margin-bottom:12px;">
-            <button class="btn btn-green" id="btn-draw-boundary">✏ Draw Land Boundary</button>
-            <button class="btn btn-outline" id="btn-clear-boundary">Clear Boundary</button>
-          </div>
-          <div id="owner-map" style="height:380px;border-radius:8px;"></div>
-
-          <!-- Read-only computed preview -->
-          <div class="readonly-land-stats" id="boundary-stats">
-            <div class="readonly-stat"><span>Boundary</span><strong id="stat-boundary">Not drawn</strong></div>
-            <div class="readonly-stat"><span>Computed Area</span><strong id="stat-area">—</strong></div>
-            <div class="readonly-stat"><span>Centroid Lat</span><strong id="stat-lat">—</strong></div>
-            <div class="readonly-stat"><span>Centroid Lon</span><strong id="stat-lon">—</strong></div>
-          </div>
-          <p style="font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:8px;">
-            // Preview values — final area & location locked by server on submission
-          </p>
-        </div>
-      </div>
-
-      <button class="btn btn-amber btn-full" id="btn-register-land" disabled style="margin-top:16px;">
-        Submit Land for Admin Verification
-      </button>
-    </div>
-
-    <!-- My registered land -->
-    <div class="card" style="margin-bottom:20px;">
-      <div class="card-title">// My Registered Land Parcels</div>
-      <div id="my-land">Loading...</div>
-    </div>
-
-    <!-- KYC -->
-    <div class="portal-grid" style="margin-bottom:20px;">
-      <div class="card">
-        <div class="card-title">// Step 2 — KYC (Offline Verification)</div>
-        <div class="form-group"><label class="form-label">Full Name</label><input class="form-input" id="kyc-name"></div>
-        <div class="form-group"><label class="form-label">Phone</label><input class="form-input" id="kyc-phone"></div>
-        <div class="form-group"><label class="form-label">Address</label><input class="form-input" id="kyc-address"></div>
-        <div class="form-group"><label class="form-label">ID Document Reference</label><input class="form-input" id="kyc-id"></div>
-        <button class="btn btn-amber btn-full" id="btn-kyc">Submit KYC</button>
-      </div>
-      <div class="card">
-        <div class="card-title">// Step 3 — Publish for Companies</div>
-        <p style="font-size:13px;color:var(--text2);margin-bottom:12px;">Requires verified land + verified KYC. Select a verified parcel — area/location come from your registration.</p>
-        <div class="form-group">
-          <label class="form-label">Verified Land Parcel</label>
-          <select class="form-select" id="listing-parcel-id"><option value="">— Register & verify land first —</option></select>
-        </div>
-        <div class="form-group"><label class="form-label">Listing Title</label><input class="form-input" id="list-title" placeholder="Optional — defaults to survey/plot"></div>
-        <div class="form-group"><label class="form-label">Lease Duration (years)</label><input class="form-input" id="list-lease" type="number" value="20" min="1" max="99"></div>
-        <div class="form-group"><label class="form-label">Notes for companies</label><input class="form-input" id="list-notes" placeholder="Access, land type, etc."></div>
-        <button class="btn btn-green btn-full" id="btn-listing">Publish Listing</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-title">// My Listings &amp; Registry Issuance</div>
-      <p style="font-size:13px;color:var(--text2);margin-bottom:12px;">
-        After publishing, submit a listing for third-party verification (Verra VCS or Gold Standard style).
-        Admin assigns a Validation &amp; Verification Body (VVB). This tracks the workflow — it does not call a live registry API.
-      </p>
-      <div id="my-listings">Loading...</div>
-    </div>
-
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// Lease Inquiries from Companies</div>
-      <div id="lease-inquiries">Loading...</div>
-    </div>
-
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// Lease Contracts</div>
-      <p style="font-size:13px;color:var(--text2);margin-bottom:12px;">Contracts auto-generated when you accept a lease inquiry. Sign digitally and track payment.</p>
-      <div id="my-contracts">Loading...</div>
+  <div class="portal-tabs" role="navigation" aria-label="Landowner sections">
+    <div class="portal-tabs-inner" role="tablist">
+      <button class="portal-tab" role="tab" data-tab="overview">Overview</button>
+      <button class="portal-tab" role="tab" data-tab="land">My land</button>
+      <button class="portal-tab" role="tab" data-tab="kyc">KYC</button>
+      <button class="portal-tab" role="tab" data-tab="listings">Listings &amp; issuance</button>
+      <button class="portal-tab" role="tab" data-tab="leases">Leases</button>
     </div>
   </div>
+
+  <main class="portal-body">
+    <!-- Overview -->
+    <section class="tab-panel" data-panel="overview" role="tabpanel">
+      <div class="page-head">
+        <h1>Your path to carbon income</h1>
+        <p>Complete each step to offer your land to companies and have its carbon credits verified.</p>
+      </div>
+      <ol class="stepper" id="onboarding"></ol>
+      <div class="kpis" id="owner-kpis" style="margin-top:20px;"></div>
+    </section>
+
+    <!-- Land -->
+    <section class="tab-panel" data-panel="land" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Register land</div>
+        <p class="section-lead">
+          Trace your <strong>exact boundary</strong> on the map. Area and coordinates are computed from the
+          boundary, so they can't be typed in. Then upload your official land document (7/12 extract, sale deed, etc.).
+        </p>
+        <form class="split" id="land-form" novalidate>
+          <div>
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="survey-number">Survey / Gat no. *</label>
+                <input class="form-input" id="survey-number" required placeholder="As on document">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="plot-number">Plot / Khasra no. *</label>
+                <input class="form-input" id="plot-number" required placeholder="As on document">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="village">Village *</label>
+                <input class="form-input" id="village" required placeholder="e.g. Yeoor">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="taluka">Taluka *</label>
+                <input class="form-input" id="taluka" required placeholder="e.g. Thane">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="district">District *</label>
+                <input class="form-input" id="district" required value="Thane">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="declared-area">Area on document (ha) *</label>
+                <input class="form-input" id="declared-area" type="number" step="0.01" min="0.01" required placeholder="e.g. 2.5">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="document-type">Document type *</label>
+              <select class="form-select" id="document-type">
+                <option value="7_12_extract">7/12 Extract (Saat Baara Utara)</option>
+                <option value="sale_deed">Sale Deed</option>
+                <option value="mutation_entry">Mutation Entry</option>
+                <option value="survey_settlement">Survey Settlement Record</option>
+                <option value="property_card">Property Card</option>
+                <option value="other">Other Official Record</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="land-document">Land document *</label>
+              <input class="form-input" id="land-document" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required>
+              <div class="form-help">PDF, JPG, PNG or WebP, up to 10 MB. The admin compares the declared area with your drawn boundary.</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="btn-row" style="margin-top:0;margin-bottom:12px;">
+              <button class="btn btn-green" id="btn-draw-boundary" type="button">Draw boundary</button>
+              <button class="btn btn-outline" id="btn-clear-boundary" type="button">Clear</button>
+            </div>
+            <div id="owner-map" class="map-box" style="height:380px;" role="region" aria-label="Boundary drawing map"></div>
+            <div class="readonly-land-stats" id="boundary-stats" aria-live="polite">
+              <div class="readonly-stat"><span>Boundary</span><strong id="stat-boundary">Not drawn</strong></div>
+              <div class="readonly-stat"><span>Computed area</span><strong id="stat-area">—</strong></div>
+              <div class="readonly-stat"><span>Centroid lat</span><strong id="stat-lat">—</strong></div>
+              <div class="readonly-stat"><span>Centroid lon</span><strong id="stat-lon">—</strong></div>
+            </div>
+            <p class="form-help">Preview only. The server computes the final area and location when you submit.</p>
+          </div>
+        </form>
+        <button class="btn btn-amber btn-full" id="btn-register-land" type="button" disabled style="margin-top:16px;">
+          Submit land for verification
+        </button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">My land parcels</div>
+        <div id="my-land"></div>
+      </div>
+    </section>
+
+    <!-- KYC -->
+    <section class="tab-panel" data-panel="kyc" role="tabpanel" hidden>
+      <div class="split">
+        <div class="card">
+          <div class="card-title">Identity verification (KYC)</div>
+          <div id="kyc-status"></div>
+          <form id="kyc-form" novalidate>
+            <div class="form-group"><label class="form-label" for="kyc-name">Full legal name *</label><input class="form-input" id="kyc-name" required minlength="2" autocomplete="name"></div>
+            <div class="form-group"><label class="form-label" for="kyc-phone">Phone *</label><input class="form-input" id="kyc-phone" type="tel" required minlength="8" autocomplete="tel" placeholder="+91 …"></div>
+            <div class="form-group"><label class="form-label" for="kyc-address">Address *</label><textarea class="form-textarea" id="kyc-address" required minlength="5" rows="3" autocomplete="street-address"></textarea></div>
+            <div class="form-group">
+              <label class="form-label" for="kyc-id">ID document reference *</label>
+              <input class="form-input" id="kyc-id" required minlength="4" placeholder="e.g. Aadhaar ending 1234, PAN">
+              <div class="form-help">Don't enter a full Aadhaar number. A reference is enough; the admin verifies the document offline.</div>
+            </div>
+            <button class="btn btn-amber btn-full" id="btn-kyc" type="submit">Submit KYC</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-title">How verification works</div>
+          <ol class="timeline">
+            <li><strong>Submit details</strong><br><span class="muted">Your identity details are stored securely.</span></li>
+            <li><strong>Offline check</strong><br><span class="muted">An admin verifies your ID and land ownership against the uploaded documents.</span></li>
+            <li><strong>Approved</strong><br><span class="muted">You can publish verified land to companies.</span></li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- Listings -->
+    <section class="tab-panel" data-panel="listings" role="tabpanel" hidden>
+      <div class="split">
+        <div class="card">
+          <div class="card-title">Publish a listing</div>
+          <p class="section-lead">Requires verified land and verified KYC. Area and location come from your registration.</p>
+          <form id="listing-form" novalidate>
+            <div class="form-group">
+              <label class="form-label" for="listing-parcel-id">Verified land parcel *</label>
+              <select class="form-select" id="listing-parcel-id" required><option value="">Register and verify land first</option></select>
+            </div>
+            <div class="form-group"><label class="form-label" for="list-title">Listing title</label><input class="form-input" id="list-title" maxlength="200" placeholder="Defaults to survey / plot"></div>
+            <div class="form-group"><label class="form-label" for="list-lease">Lease duration (years) *</label><input class="form-input" id="list-lease" type="number" value="20" min="1" max="99" required></div>
+            <div class="form-group"><label class="form-label" for="list-notes">Notes for companies</label><textarea class="form-textarea" id="list-notes" rows="3" placeholder="Access, land type, current use…"></textarea></div>
+            <button class="btn btn-green btn-full" id="btn-listing" type="submit">Publish listing</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-title">Registry issuance</div>
+          <p class="section-lead">
+            After publishing, submit a listing for third-party verification (Verra VCS or Gold Standard style).
+            An admin assigns a Validation &amp; Verification Body (VVB). This tracks the workflow; it doesn't call a live registry API.
+          </p>
+          <ol class="timeline">
+            <li><strong>Submitted</strong> <span class="muted">· you choose registry and methodology</span></li>
+            <li><strong>Under verification</strong> <span class="muted">· VVB assigned</span></li>
+            <li><strong>Verified</strong> <span class="muted">· certificate available</span></li>
+            <li><strong>Issued</strong> <span class="muted">· serial assigned, credits minted</span></li>
+          </ol>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">My listings</div>
+        <div id="my-listings"></div>
+      </div>
+    </section>
+
+    <!-- Leases -->
+    <section class="tab-panel" data-panel="leases" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Lease inquiries from companies</div>
+        <div id="lease-inquiries"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Lease contracts</div>
+        <p class="section-lead">A draft contract is generated when you accept an inquiry. Sign it digitally and track payment here.</p>
+        <div id="my-contracts"></div>
+      </div>
+    </section>
+  </main>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
   <script src="js/config.js"></script>
   <script src="js/auth.js"></script>
+  <script src="js/ui.js"></script>
   <script src="js/landowner.js"></script>
 </body>
 </html>

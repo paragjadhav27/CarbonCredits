@@ -6,11 +6,28 @@ from pydantic import BaseModel, EmailStr, Field, validator
 
 class UserRegister(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=6)
-    full_name: str
-    role: str = Field(pattern="^(landowner|company)$")
-    organization: Optional[str] = None
-    phone: Optional[str] = None
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str = Field(min_length=2, max_length=200)
+    role: str = Field(regex="^(landowner|company)$")
+    organization: Optional[str] = Field(default=None, max_length=200)
+    phone: Optional[str] = Field(default=None, max_length=32)
+
+    @validator("full_name")
+    def full_name_not_blank(cls, v):
+        v = v.strip()
+        if len(v) < 2:
+            raise ValueError("Full name is required")
+        return v
+
+    @validator("organization", "phone")
+    def blank_to_none(cls, v):
+        return (v.strip() or None) if v is not None else None
+
+    @validator("organization", always=True)
+    def company_needs_organization(cls, v, values):
+        if values.get("role") == "company" and not v:
+            raise ValueError("Organization is required for company accounts")
+        return v
 
 
 class UserLogin(BaseModel):
@@ -19,7 +36,8 @@ class UserLogin(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    access_token: str
+    # Omitted for browser clients, which receive the tokens as httpOnly cookies.
+    access_token: Optional[str] = None
     token_type: str = "bearer"
     refresh_token: Optional[str] = None
     expires_in: Optional[int] = None
@@ -29,11 +47,12 @@ class TokenResponse(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    # Optional: browsers send the refresh token as a cookie instead.
+    refresh_token: Optional[str] = None
 
 
 class LogoutRequest(BaseModel):
-    refresh_token: str
+    refresh_token: Optional[str] = None
 
 
 class UserOut(BaseModel):
@@ -45,7 +64,8 @@ class UserOut(BaseModel):
     phone: Optional[str]
 
     class Config:
-        from_attributes = True
+        orm_mode = True        # pydantic v1 spelling (the installed version)
+        from_attributes = True  # pydantic v2 spelling, kept for a future upgrade
 
 
 class KYCSubmit(BaseModel):
@@ -56,7 +76,7 @@ class KYCSubmit(BaseModel):
 
 
 class KYCReview(BaseModel):
-    status: str = Field(pattern="^(VERIFIED|REJECTED|UNDER_REVIEW)$")
+    status: str = Field(regex="^(VERIFIED|REJECTED|UNDER_REVIEW)$")
     admin_notes: Optional[str] = None
 
 
@@ -70,7 +90,7 @@ class LandListingFromParcel(BaseModel):
 
 
 class LandVerificationReview(BaseModel):
-    status: str = Field(pattern="^(VERIFIED|REJECTED|UNDER_REVIEW)$")
+    status: str = Field(regex="^(VERIFIED|REJECTED|UNDER_REVIEW)$")
     admin_notes: Optional[str] = None
 
 
@@ -81,7 +101,7 @@ class LeaseInquiryCreate(BaseModel):
 
 
 class LeaseInquiryRespond(BaseModel):
-    status: str = Field(pattern="^(ACCEPTED|DECLINED)$")
+    status: str = Field(regex="^(ACCEPTED|DECLINED)$")
     landowner_response: str = Field(min_length=5, max_length=2000)
 
 
@@ -106,16 +126,35 @@ class MessageCreate(BaseModel):
 
 class IssuanceSubmit(BaseModel):
     """Landowner request to move a listing into the Verra/Gold Standard-style verification pipeline."""
-    registry: str = Field(pattern="^(VERRA|GOLD_STANDARD)$")
+    registry: str = Field(regex="^(VERRA|GOLD_STANDARD)$")
     methodology: str = Field(min_length=3, max_length=50)
     evidence_notes: Optional[str] = Field(default=None, max_length=4000)
 
 
 class IssuanceReview(BaseModel):
     """Admin action advancing an issuance record through the verification workflow."""
-    status: str = Field(pattern="^(UNDER_VERIFICATION|VERIFIED|ISSUED|REJECTED)$")
+    status: str = Field(regex="^(UNDER_VERIFICATION|VERIFIED|ISSUED|REJECTED)$")
     verifier_name: Optional[str] = Field(default=None, max_length=200)
     verifier_notes: Optional[str] = Field(default=None, max_length=4000)
     verified_annual_tco2e: Optional[float] = Field(default=None, gt=0)
     issued_total_tco2e: Optional[float] = Field(default=None, gt=0)
     registry_serial_number: Optional[str] = Field(default=None, max_length=200)
+
+
+class RetirementCreate(BaseModel):
+    """Company request to permanently retire issued credits as an offset claim."""
+    listing_id: int
+    amount_tco2e: float = Field(gt=0)
+    beneficiary_name: str = Field(min_length=2, max_length=200)
+    reason: Optional[str] = Field(default=None, max_length=2000)
+
+    @validator("amount_tco2e")
+    def amount_must_be_finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("amount_tco2e must be finite")
+        return value
+
+
+class WalletUpdate(BaseModel):
+    """Company-supplied wallet address used to attribute retirements on-chain."""
+    wallet_address: str = Field(regex="^0x[a-fA-F0-9]{40}$")

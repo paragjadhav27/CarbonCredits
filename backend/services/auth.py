@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
 import bcrypt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
@@ -29,8 +29,36 @@ if ENV == "production":
 elif not SECRET_KEY:
     SECRET_KEY = _DEFAULT_DEV_SECRET
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
-oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
+# Bearer header for API clients / Swagger; browsers use the httpOnly cookies below.
+oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/token", auto_error=False)
+
+# ── Browser session cookies ──
+# httpOnly so page scripts (and any injected script) can never read the tokens.
+# SameSite=Strict keeps them off cross-site requests; the CSRF middleware in
+# main.py additionally requires a custom header on state-changing requests.
+ACCESS_COOKIE = "cc_access"
+REFRESH_COOKIE = "cc_refresh"
+REFRESH_COOKIE_PATH = "/api/auth"
+CSRF_HEADER = "x-requested-with"
+CSRF_HEADER_VALUE = "CarbonChain"
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1" if ENV == "production" else "0") == "1"
+
+
+def set_session_cookies(response: Response, access_token: str, refresh_token: str) -> None:
+    common = {"httponly": True, "secure": COOKIE_SECURE, "samesite": "strict"}
+    response.set_cookie(ACCESS_COOKIE, access_token, max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/", **common)
+    response.set_cookie(REFRESH_COOKIE, refresh_token, max_age=REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+                        path=REFRESH_COOKIE_PATH, **common)
+
+
+def clear_session_cookies(response: Response) -> None:
+    response.delete_cookie(ACCESS_COOKIE, path="/")
+    response.delete_cookie(REFRESH_COOKIE, path=REFRESH_COOKIE_PATH)
+
+
+def is_browser_client(request: Request) -> bool:
+    """The portal frontend marks its requests; they get cookies instead of tokens in the body."""
+    return request.headers.get(CSRF_HEADER) == CSRF_HEADER_VALUE
 
 
 def hash_password(password: str) -> str:
@@ -104,12 +132,19 @@ def authenticate_user(db: Session, email: str, password: str) -> Optional[User]:
     return user
 
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
+def get_current_user(
+    request: Request,
+    bearer: Optional[str] = Depends(oauth2_scheme_optional),
+    db: Session = Depends(get_db),
+) -> User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired token",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    token = bearer or request.cookies.get(ACCESS_COOKIE)
+    if not token:
+        raise credentials_exception
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         if payload.get("type") != "access":
@@ -124,9 +159,11 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 
 
 def get_optional_user(
-    token: Optional[str] = Depends(oauth2_scheme_optional),
+    request: Request,
+    bearer: Optional[str] = Depends(oauth2_scheme_optional),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
+    token = bearer or request.cookies.get(ACCESS_COOKIE)
     if not token:
         return None
     try:

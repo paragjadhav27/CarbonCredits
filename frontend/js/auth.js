@@ -1,10 +1,18 @@
-function getToken() {
-  return localStorage.getItem('cc_token');
-}
+/**
+ * Session handling. The access and refresh tokens live in httpOnly cookies set by
+ * the backend, so page scripts never see them. Only a non-secret profile (name,
+ * role) is cached locally, to route between portals and label the header.
+ */
 
-function getRefreshToken() {
-  return localStorage.getItem('cc_refresh_token');
-}
+// Tokens from before the cookie migration must not linger in storage.
+try {
+  localStorage.removeItem('cc_token');
+  localStorage.removeItem('cc_refresh_token');
+} catch { /* storage unavailable */ }
+
+// Marks requests from this frontend: the backend then uses cookies, and its CSRF
+// check requires this header on every state-changing cookie-authenticated request.
+const CSRF_HEADERS = { 'X-Requested-With': 'CarbonChain' };
 
 function getUser() {
   try {
@@ -14,63 +22,46 @@ function getUser() {
   }
 }
 
-function saveSession(token, user, refreshToken) {
-  localStorage.setItem('cc_token', token);
-  localStorage.setItem('cc_user', JSON.stringify(user));
-  if (refreshToken) localStorage.setItem('cc_refresh_token', refreshToken);
+function saveUser(user) {
+  try { localStorage.setItem('cc_user', JSON.stringify(user)); } catch { /* storage unavailable */ }
 }
 
 function clearSession() {
-  localStorage.removeItem('cc_token');
-  localStorage.removeItem('cc_user');
-  localStorage.removeItem('cc_refresh_token');
+  try { localStorage.removeItem('cc_user'); } catch { /* storage unavailable */ }
 }
 
-function authHeaders() {
-  const token = getToken();
-  return token
-    ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-    : { 'Content-Type': 'application/json' };
+function requestHeaders(body) {
+  const headers = { ...CSRF_HEADERS };
+  // Let the browser set the multipart boundary for FormData uploads.
+  if (body !== undefined && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
+  return headers;
 }
 
 let _refreshing = null;
 
-async function tryRefreshToken() {
-  if (_refreshing) return _refreshing;
-  const rt = getRefreshToken();
-  if (!rt) return false;
-  _refreshing = (async () => {
-    try {
-      const res = await fetch(`${window.API}/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: rt }),
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      saveSession(data.access_token, getUser(), data.refresh_token);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      _refreshing = null;
-    }
-  })();
+/** Rotate the session using the refresh cookie. Resolves true on success. */
+function tryRefreshSession() {
+  _refreshing ??= fetch(`${window.API}/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: CSRF_HEADERS,
+  })
+    .then(res => res.ok)
+    .catch(() => false)
+    .finally(() => { _refreshing = null; });
   return _refreshing;
 }
 
 async function apiFetch(path, options = {}) {
-  let res = await fetch(`${window.API}${path}`, {
+  const send = () => fetch(`${window.API}${path}`, {
     ...options,
-    headers: { ...authHeaders(), ...(options.headers || {}) },
+    credentials: 'include',
+    headers: { ...requestHeaders(options.body), ...(options.headers || {}) },
   });
+  let res = await send();
   if (res.status === 401) {
-    const refreshed = await tryRefreshToken();
-    if (refreshed) {
-      res = await fetch(`${window.API}${path}`, {
-        ...options,
-        headers: { ...authHeaders(), ...(options.headers || {}) },
-      });
+    if (await tryRefreshSession()) {
+      res = await send();
       if (res.status !== 401) return res;
     }
     clearSession();
@@ -82,7 +73,7 @@ async function apiFetch(path, options = {}) {
 
 function requireRole(role, redirect = 'login.html') {
   const user = getUser();
-  if (!user || !getToken()) {
+  if (!user) {
     window.location.href = redirect;
     return null;
   }
@@ -90,6 +81,7 @@ function requireRole(role, redirect = 'login.html') {
     window.location.href = portalForRole(user.role);
     return null;
   }
+  // The cached profile only routes the page; every API call re-checks the session.
   return user;
 }
 
@@ -100,47 +92,47 @@ function portalForRole(role) {
 }
 
 async function logout() {
-  const rt = getRefreshToken();
-  if (rt) {
-    try {
-      await fetch(`${window.API}/auth/logout`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: rt }),
-      });
-    } catch { /* ignore */ }
-  }
+  try {
+    await fetch(`${window.API}/auth/logout`, { method: 'POST', credentials: 'include', headers: CSRF_HEADERS });
+  } catch { /* ignore: cookies expire on their own */ }
   clearSession();
   window.location.href = 'login.html';
 }
 
-function toast(msg, elId = 'toast') {
-  const t = document.getElementById(elId);
+let _toastTimer = null;
+
+/** type: 'info' | 'success' | 'error' */
+function toast(msg, type = 'info') {
+  const t = document.getElementById('toast');
   if (!t) return;
-  t.textContent = '// ' + msg;
+  t.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  t.className = `toast-${type}`;
+  t.textContent = msg;
+  // Force reflow so repeated toasts re-trigger the transition.
+  void t.offsetWidth;
   t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 3500);
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => t.classList.remove('show'), type === 'error' ? 6000 : 3500);
 }
 
 window.loadLeaseTimeline = async (contractId, elementId) => {
   const el = document.getElementById(elementId);
   if (!el) return;
-  el.textContent = 'Loading blockchain milestones...';
+  if (el.dataset.open === '1') { el.dataset.open = ''; el.innerHTML = ''; return; }
+  el.dataset.open = '1';
+  el.textContent = 'Loading blockchain milestones…';
   try {
-    const res = await apiFetch(`/blockchain/leases/${contractId}/events`);
-    const events = await res.json();
-    if (!res.ok) throw new Error(events.detail || 'Unable to load blockchain milestones');
+    const events = await apiJson(`/blockchain/leases/${contractId}/events`);
     if (!events.length) {
       el.textContent = 'No blockchain milestones recorded yet.';
       return;
     }
-    el.innerHTML = events.map(event => `
-      <div style="border-top:1px solid var(--border);padding:6px 0;">
-        <strong style="color:var(--green);">${event.milestone}</strong>
-        <span style="color:var(--text3);"> · block #${event.block_number}</span><br>
-        <span style="font-family:var(--mono);font-size:10px;color:var(--text3);">${event.tx_hash}</span>
-      </div>
-    `).join('');
+    setHTML(el, html`<ol class="timeline">${events.map(event => html`
+      <li>
+        <strong>${humanize(event.milestone)}</strong>
+        <span class="muted"> · block #${event.block_number}</span><br>
+        ${copyable(event.tx_hash, shortHash(event.tx_hash))}
+      </li>`)}</ol>`);
   } catch (error) {
     el.textContent = error.message;
   }

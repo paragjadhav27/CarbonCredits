@@ -16,6 +16,7 @@ def test_role_protected_endpoints_reject_wrong_roles(client, auth_headers):
     assert client.get("/api/admin/users", headers=auth_headers("company")).status_code == 403
     assert client.get("/api/company/inquiries", headers=auth_headers("landowner")).status_code == 403
     assert client.get("/api/landowner/land", headers=auth_headers("company")).status_code == 403
+    assert client.get("/api/company/retirable", headers=auth_headers("landowner")).status_code == 403
 
 
 def test_admin_can_access_admin_endpoint(client, auth_headers):

@@ -16,6 +16,7 @@ from database import Base, get_db  # noqa: E402
 from main import app  # noqa: E402
 from models.user import User  # noqa: E402
 from services.auth import create_access_token, hash_password  # noqa: E402
+from services.rate_limit import login_throttle  # noqa: E402
 
 
 @pytest.fixture()
@@ -42,6 +43,7 @@ def client(db_session):
         yield db_session
 
     app.dependency_overrides[get_db] = override_get_db
+    login_throttle.reset()
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

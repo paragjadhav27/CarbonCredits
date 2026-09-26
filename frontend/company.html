@@ -3,68 +3,119 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CarbonChain — Company Portal</title>
+  <title>Company Portal · CarbonChain</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23080d0a%27/%3E%3Cpath d=%27M16 5c-6 5-9 10-9 14a9 9 0 0 0 18 0c0-4-3-9-9-14z%27 fill=%27%2322c55e%27/%3E%3C/svg%3E">
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
   <link rel="stylesheet" href="css/auth.css">
+  <link rel="stylesheet" href="css/portal.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
 </head>
 <body>
-  <div id="toast"></div>
-  <nav class="portal-nav">
-    <div>
-      <div class="portal-nav-title">Company Portal</div>
+  <div id="toast" aria-live="polite"></div>
+  <header class="portal-nav">
+    <a class="portal-brand" href="#marketplace">
+      <span class="logo">CARBON<span>CHAIN</span></span>
+      <span class="portal-nav-title">Company Portal</span>
+    </a>
+    <div class="portal-nav-actions">
       <div class="portal-nav-user" id="nav-user"></div>
+      <a href="index.html" class="btn btn-outline btn-sm">Public site</a>
+      <button class="btn btn-outline btn-sm" type="button" data-action="logout">Sign out</button>
     </div>
-    <div style="display:flex;gap:10px;">
-      <a href="index.html" class="btn btn-outline">Public Demo</a>
-      <button class="btn btn-outline" onclick="logout()">Logout</button>
-    </div>
-  </nav>
+  </header>
 
-  <div class="portal-body">
-    <div class="card">
-      <div class="card-title">// Available Landowners (KYC Verified)</div>
-      <p style="font-size:13px;color:var(--text2);margin-bottom:16px;">
-        Browse landowners who completed offline KYC and are offering land for carbon credit projects.
-      </p>
-      <div class="disclaimer-box">
-        Listings show <strong>PRELIMINARY</strong> until a third-party VVB verifies and admin records registry issuance
-        (Verra VCS / Gold Standard style). Issued listings display a serial you can look up.
-      </div>
-      <div id="listings" style="margin-top:20px;">Loading...</div>
-    </div>
-
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// Map View</div>
-      <div id="company-map" style="height:400px;border-radius:8px;margin-top:12px;"></div>
-    </div>
-
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// My Lease Inquiries</div>
-      <div id="my-inquiries" style="margin-top:12px;">Loading...</div>
-    </div>
-
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// My Lease Contracts</div>
-      <p style="font-size:13px;color:var(--text2);margin-bottom:12px;">Contracts generated when landowners accept your inquiries. Sign, pay, and download.</p>
-      <div id="my-contracts">Loading...</div>
-    </div>
-
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// Registry Serial Lookup</div>
-      <p style="font-size:13px;color:var(--text2);margin-bottom:12px;">Look up an issued credit by Verra / Gold Standard or CarbonChain tracking serial.</p>
-      <div style="display:flex;gap:8px;">
-        <input class="form-input" id="serial-lookup" placeholder="CC-TRACK-VCS-IN-MH-00001-2026">
-        <button class="btn btn-green" id="btn-serial">Lookup</button>
-      </div>
-      <div id="serial-result" class="result-box" style="display:none;margin-top:12px;"></div>
+  <div class="portal-tabs" role="navigation" aria-label="Company sections">
+    <div class="portal-tabs-inner" role="tablist">
+      <button class="portal-tab" role="tab" data-tab="marketplace">Marketplace</button>
+      <button class="portal-tab" role="tab" data-tab="inquiries">Inquiries</button>
+      <button class="portal-tab" role="tab" data-tab="contracts">Contracts</button>
+      <button class="portal-tab" role="tab" data-tab="credits">Credits &amp; retirement</button>
+      <button class="portal-tab" role="tab" data-tab="registry">Registry lookup</button>
     </div>
   </div>
+
+  <main class="portal-body">
+    <section class="tab-panel" data-panel="marketplace" role="tabpanel">
+      <div class="page-head">
+        <h1>Land available for carbon projects</h1>
+        <p>Every landowner here has passed offline KYC and has an admin-verified land boundary.</p>
+      </div>
+      <div class="callout callout-warn">
+        Credit figures are <strong>preliminary</strong> until a third-party VVB verifies the land and an admin
+        records issuance (Verra VCS or Gold Standard style). Issued listings show a serial you can look up.
+      </div>
+      <div class="split split-wide">
+        <div>
+          <div class="toolbar">
+            <input class="form-input" id="market-search" type="search" placeholder="Search title, village, owner" aria-label="Search listings">
+            <select class="form-select" id="market-filter" aria-label="Filter listings">
+              <option value="">All listings</option>
+              <option value="issued">Issued credits only</option>
+              <option value="open">Not yet inquired</option>
+            </select>
+            <select class="form-select" id="market-sort" aria-label="Sort listings">
+              <option value="credits">Most credits / yr</option>
+              <option value="area">Largest area</option>
+              <option value="lease">Longest lease</option>
+            </select>
+            <span class="count" id="market-count"></span>
+          </div>
+          <div id="listings"></div>
+        </div>
+        <div class="sticky-col">
+          <div id="company-map" class="map-box" role="region" aria-label="Map of available land"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="inquiries" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">My lease inquiries</div>
+        <p class="section-lead">Once a landowner accepts, you can message them here and a draft contract appears under Contracts.</p>
+        <div id="my-inquiries"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="contracts" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">My lease contracts</div>
+        <p class="section-lead">Sign, record payment and download the contract PDF. A paid contract on a listing with issued credits lets you retire those credits.</p>
+        <div id="my-contracts"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="credits" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Retire carbon credits</div>
+        <p class="section-lead">Retiring permanently claims credits as your offset. They're burned on-chain and can't be resold.</p>
+        <div id="retire-wallet" class="callout callout-info"></div>
+        <div id="my-credits"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">My retirement certificates</div>
+        <div id="my-retirements"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="registry" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Registry serial lookup</div>
+        <p class="section-lead">Look up an issued credit by its Verra, Gold Standard or CarbonChain tracking serial.</p>
+        <form class="toolbar" id="serial-form">
+          <label class="sr-only" for="serial-lookup">Serial number</label>
+          <input class="form-input" id="serial-lookup" placeholder="CC-TRACK-VCS-IN-MH-00001-2026" required>
+          <button class="btn btn-green" id="btn-serial" type="submit">Look up</button>
+        </form>
+        <div id="serial-result"></div>
+      </div>
+    </section>
+  </main>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="js/config.js"></script>
   <script src="js/auth.js"></script>
+  <script src="js/ui.js"></script>
   <script src="js/company.js"></script>
 </body>
 </html>

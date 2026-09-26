@@ -40,6 +40,12 @@ class CreditIssuance(Base):
     registry_serial_number = Column(String, nullable=True)
     pdf_path = Column(String, nullable=True)
 
+    # Set when the admin marks the issuance ISSUED and the matching CCT is
+    # minted into issuer custody, so retirements have real tokens to burn.
+    minted_cct = Column(Integer, nullable=True)
+    tx_hash = Column(String, nullable=True)
+    block_number = Column(Integer, nullable=True)
+
 
     evidence_notes = Column(Text, nullable=True)
 

@@ -57,9 +57,6 @@ STATUS_FLOW: dict[str, set[str]] = {
 DISCLAIMER = (
     "Tracks a Verra/Gold Standard-style verification & issuance workflow for audit purposes. "
     "No live registry API is called at any stage — real issuance still requires manual "
-DISCLAIMER = (
-    "Tracks a Verra/Gold Standard-style verification & issuance workflow for audit purposes. "
-    "No live registry API is called at any stage — real issuance still requires manual "
     "registry submission and review by an accredited independent third-party auditor (VVB)."
 )
 
@@ -289,6 +286,12 @@ def issuance_to_dict(rec: CreditIssuance, db: Session) -> dict[str, Any]:
         "registry_serial_number": rec.registry_serial_number,
         "evidence_notes": rec.evidence_notes,
         "has_certificate": bool(rec.pdf_path),
+
+        # Set when the issuance is ISSUED and the matching CCT is minted into
+        # issuer custody, so retirements have real tokens to burn.
+        "minted_cct": rec.minted_cct,
+        "tx_hash": rec.tx_hash,
+        "block_number": rec.block_number,
 
         "submitted_at": rec.submitted_at.isoformat() if rec.submitted_at else None,
         "verification_started_at": rec.verification_started_at.isoformat() if rec.verification_started_at else None,

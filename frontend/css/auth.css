@@ -242,6 +242,18 @@
 .issuance-status.VERIFIED { background: rgba(34,197,94,0.15); color: var(--green); }
 .issuance-status.ISSUED { background: rgba(34,197,94,0.28); color: var(--green); }
 .issuance-status.REJECTED { background: rgba(248,113,113,0.15); color: #f87171; }
+
+.retirement-status {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 9px;
+  margin-bottom: 8px;
+}
+.retirement-status.PENDING { background: rgba(245,158,11,0.15); color: var(--amber); }
+.retirement-status.RETIRED { background: rgba(34,197,94,0.28); color: var(--green); }
+.retirement-status.FAILED { background: rgba(248,113,113,0.15); color: #f87171; }
 .issuance-form {
   margin-top: 12px;
   padding-top: 12px;

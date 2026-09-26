@@ -1,0 +1,62 @@
+# One-command demo stack:  docker compose up --build
+# Then open http://localhost:8000  (demo accounts are listed on the sign-in page).
+#
+# chain  : local Hardhat node (state is in memory and resets when the container restarts)
+# deploy : deploys CarbonCreditToken + CarbonRegistry, writes ABIs/addresses to a shared volume
+# app    : FastAPI backend serving the frontend, SQLite on a named volume
+
+services:
+  chain:
+    build: ./blockchain
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:8545', {method: 'POST', headers: {'content-type': 'application/json'},
+          body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: []})})
+          .then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  deploy:
+    build: ./blockchain
+    command: ["npx", "hardhat", "run", "scripts/deploy.js", "--network", "localhost"]
+    environment:
+      HARDHAT_RPC_URL: http://chain:8545
+      CONTRACTS_OUTPUT_DIR: /exports
+    volumes:
+      - contracts:/exports
+    depends_on:
+      chain:
+        condition: service_healthy
+
+  app:
+    build: .
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      # Demo defaults. For a real deployment set CARBONCHAIN_ENV=production, a strong
+      # CARBONCHAIN_SECRET, ALLOWED_ORIGINS, and serve behind HTTPS (see README).
+      CARBONCHAIN_ENV: ${CARBONCHAIN_ENV:-development}
+      CARBONCHAIN_SECRET: ${CARBONCHAIN_SECRET:-}
+      SEED_DEMO: ${SEED_DEMO:-1}
+      CHAIN_RPC_URL: http://chain:8545
+      # Hardhat test account #0 — publicly known, local chain only.
+      CHAIN_ISSUER_PRIVATE_KEY: ${CHAIN_ISSUER_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - contracts:/app/backend/services/contracts
+      - appdata:/app/backend/data
+      - dbdata:/data
+    depends_on:
+      deploy:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  contracts:
+  appdata:
+  dbdata:

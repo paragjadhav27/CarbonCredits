@@ -1,0 +1,61 @@
+/* Public dashboard additions (index.html). */
+
+.public-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 28px; }
+.public-cta .btn { text-decoration: none; }
+.public-status { font-family: var(--mono); font-size: 11px; color: var(--text3); }
+.public-status.offline { color: var(--amber); }
+
+.pipeline-row { display: grid; grid-template-columns: 150px 1fr 40px; align-items: center; gap: 12px; font-size: 13px; padding: 6px 0; }
+.pipeline-row span:last-child { font-family: var(--mono); text-align: right; color: var(--text2); }
+.mix-row { margin-bottom: 14px; }
+.mix-row:last-child { margin-bottom: 0; }
+.mix-row .mix-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+.mix-row .mix-head span:last-child { font-family: var(--mono); color: var(--text2); }
+
+.ndvi-zone-list { display: grid; gap: 10px; }
+.ndvi-zone {
+  display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+}
+.ndvi-zone .name { font-size: 13px; }
+.ndvi-zone .val { font-family: var(--mono); font-size: 13px; color: var(--green); }
+.ndvi-zone .progress-bar { grid-column: 1 / -1; margin: 4px 0 0; }
+
+.source-list { display: grid; gap: 10px; margin-top: 8px; }
+.source-list div { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; background: var(--bg3); border-radius: 6px; }
+.source-list strong { font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--text); }
+.source-list span { font-size: 12px; color: var(--text2); }
+
+.trade-toggle { display: flex; margin-bottom: 20px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.trade-toggle .btn { flex: 1; justify-content: center; border: none; border-radius: 0; background: transparent; color: var(--text3); }
+.trade-toggle .btn.active { background: var(--green-glow); color: var(--green); }
+.trade-toggle .btn[data-trade-type="SELL"].active { background: rgba(248,113,113,0.1); color: var(--red); }
+.trade-summary { background: var(--bg3); border: 1px solid var(--border); border-radius: 4px; padding: 16px; margin-bottom: 20px; }
+.trade-summary div { display: flex; justify-content: space-between; margin-bottom: 8px; font-family: var(--mono); font-size: 13px; }
+.trade-summary div span:first-child { font-size: 11px; color: var(--text3); }
+.trade-summary .total { border-top: 1px solid var(--border); padding-top: 8px; margin-bottom: 0; color: var(--green); }
+.trade-summary .total span:first-child { color: var(--green); }
+
+.project-form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 16px; }
+.table-scroll { overflow-x: auto; }
+.form-help { font-family: var(--mono); font-size: 10px; color: var(--text3); margin-top: 6px; line-height: 1.5; overflow-wrap: anywhere; }
+.calc-source-plan { font-size: 11px; color: var(--text3); font-family: var(--mono); margin-top: 12px; }
+
+@media (max-width: 900px) {
+  .project-form-grid { grid-template-columns: 1fr; }
+  .pipeline-row { grid-template-columns: 110px 1fr 32px; }
+}
+
+/* Toast: hidden until shown, typed colours (matches the portal toast). */
+#toast { visibility: hidden; transition: transform 0.3s, visibility 0.3s; font-family: var(--body); max-width: min(420px, calc(100vw - 32px)); }
+#toast.show { visibility: visible; }
+#toast.toast-error { border-color: var(--red); color: var(--red); }
+#toast.toast-success { border-color: var(--green); color: var(--green); }
+#toast.toast-info { border-color: var(--border2); color: var(--text); }
+
+/* Keep the nav on one line at laptop widths. */
+.nav-tab { white-space: nowrap; padding: 6px 10px; }
+.nav-status { white-space: nowrap; }
+@media (max-width: 1440px) {
+  .nav-logo span { display: none; }
+}

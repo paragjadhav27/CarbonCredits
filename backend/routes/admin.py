@@ -24,6 +24,9 @@ from services.issuance_service import (
     issuance_to_dict,
 )
 
+from models.credit_retirement import CreditRetirement
+from services import blockchain
+from services.retirement_service import retirement_to_dict
 from services.auth import require_roles
 from services.land_registration import DOCS_DIR, parcel_to_dict
 
@@ -313,7 +316,28 @@ def review_verification(
         generate_issuance_certificate(db, rec)
     if rec.status == "ISSUED":
         apply_issued_to_listing(db, rec)
-
+        # Mint the matching CCT into issuer custody. Without this there are no
+        # tokens for a later retirement to burn. 1 CCT base unit == 1 tCO2e,
+        # matching the mint path in main.py.
+        if not rec.tx_hash:
+            mint_units = int(round(rec.issued_total_tco2e or 0))
+            if mint_units > 0:
+                try:
+                    chain_result = blockchain.mint_credits(
+                        blockchain.get_issuer_address(),
+                        mint_units,
+                        rec.listing_id,
+                        1.0,
+                    )
+                except (
+                    blockchain.ChainUnavailableError,
+                    blockchain.ChainConfigurationError,
+                ) as exc:
+                    db.rollback()
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                rec.minted_cct = mint_units
+                rec.tx_hash = chain_result["tx_hash"]
+                rec.block_number = chain_result["block_number"]
 
     db.commit()
     result = issuance_to_dict(rec, db)
@@ -340,3 +364,22 @@ def download_issuance_certificate(
         raise HTTPException(status_code=404, detail="Certificate PDF not found")
     return FileResponse(path, filename=f"issuance_certificate_{rec.id}.pdf", media_type="application/pdf")
 
+
+@router.get("/retirements")
+def list_all_retirements(
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Read-only log of every credit retirement on the platform."""
+    records = (
+        db.query(CreditRetirement)
+        .order_by(CreditRetirement.created_at.desc())
+        .all()
+    )
+    return {
+        "count": len(records),
+        "retirements": [retirement_to_dict(r, db) for r in records],
+        "total_retired_tco2e": round(
+            sum(r.amount_tco2e or 0 for r in records if r.status != "FAILED"), 4
+        ),
+    }

@@ -30,6 +30,7 @@ from typing import Optional
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, validator
 from sqlalchemy import Column, DateTime, Float, Integer, String, func, text
 from sqlalchemy.orm import Session
@@ -49,6 +50,8 @@ from models.lease_inquiry import LeaseInquiry
 from models.lease_contract import LeaseContract
 from models.inquiry_message import InquiryMessage
 from models.refresh_token import RefreshToken
+from models.credit_issuance import CreditIssuance
+from models.credit_retirement import CreditRetirement
 from routes.parcels import router as parcels_router
 from routes.auth import router as auth_router
 from routes.landowner import router as landowner_router
@@ -59,8 +62,22 @@ from routes.registry import router as registry_router
 from seed_users import seed_users
 from migrate import migrate_schema
 from services import blockchain
+from services.auth import (
+    ACCESS_COOKIE,
+    CSRF_HEADER,
+    CSRF_HEADER_VALUE,
+    REFRESH_COOKIE,
+    require_roles,
+)
+from services.rate_limit import ai_limiter
+from services.recommendations import OffsetRequest, ProjectInfo, recommend
 
 ENV = os.getenv("CARBONCHAIN_ENV", "development")
+PORT = int(os.getenv("PORT", "8000"))
+FRONTEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend")
+
+require_admin = require_roles("admin")
+require_trader = require_roles("company", "admin")
 
 
 #  DB Tables (legacy demo — now share the canonical Base from database.py)
@@ -322,7 +339,8 @@ def seed_database():
     ]
 
     ndvi_zones = [
-        NdviRecord(zone_name=z["zone_name"], ndvi_value=0.0, lat=z["lat"], lon=z["lon"])
+        # NULL until the first MODIS refresh (POST /api/ndvi/refresh) measures it.
+        NdviRecord(zone_name=z["zone_name"], ndvi_value=None, lat=z["lat"], lon=z["lon"])
         for z in ndvi_zone_coords
     ]
     db.add_all(ndvi_zones)
@@ -363,17 +381,76 @@ if ENV == "production":
     app.add_middleware(HTTPSRedirectMiddleware)
 
 
-# ── CORS — permissive in dev, locked down in production ──
+# ── Security headers on every response ──
+CONTENT_SECURITY_POLICY = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' https://cdnjs.cloudflare.com",
+    # Leaflet and the templates set inline style attributes.
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://cdnjs.cloudflare.com",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+])
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if ENV == "production":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        # Frontend pages get a strict CSP. /docs and /redoc load Swagger from a CDN, so skip them.
+        path = request.url.path
+        if not path.startswith(("/api", "/docs", "/redoc", "/openapi.json")):
+            response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+        return response
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+# ── CSRF — cookie-authenticated writes must carry the frontend's custom header ──
+# Browsers can't add custom headers to cross-site requests without a CORS preflight,
+# which the CORS policy below only allows for trusted origins. Bearer-token requests
+# are not cookie-based, so they are exempt.
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+class CSRFMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if (
+            request.method in _UNSAFE_METHODS
+            and request.url.path.startswith("/api/")
+            and not request.headers.get("authorization")
+            and (ACCESS_COOKIE in request.cookies or REFRESH_COOKIE in request.cookies)
+            and request.headers.get(CSRF_HEADER) != CSRF_HEADER_VALUE
+        ):
+            return JSONResponse({"detail": "Missing CSRF header"}, status_code=403)
+        return await call_next(request)
+
+
+app.add_middleware(CSRFMiddleware)
+
+
+# ── CORS — credentialed, so origins must be explicit ──
+# The frontend is normally served by this app (same origin, no CORS needed). In dev a
+# separate static server on localhost is also allowed; production uses ALLOWED_ORIGINS.
 _allowed_origins = os.getenv("ALLOWED_ORIGINS", "")
-if ENV == "production" and _allowed_origins:
-    _origins = [o.strip() for o in _allowed_origins.split(",") if o.strip()]
-else:
-    _origins = ["*"]
+_origins = [o.strip() for o in _allowed_origins.split(",") if o.strip()]
+_origin_regex = None if ENV == "production" else r"https?://(localhost|127\.\d+\.\d+\.\d+)(:\d+)?"
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
-    allow_credentials=ENV == "production",
+    allow_origin_regex=_origin_regex,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -431,12 +508,12 @@ class StatusUpdate(BaseModel):
 
 #  ROOT
 
-@app.get("/", tags=["Health"])
+@app.get("/api", tags=["Health"])
 def root():
     return {
         "status":  "CarbonChain API is running",
         "region":  "Mumbai / Thane, Maharashtra",
-        "docs":    "http://localhost:8000/docs",
+        "docs":    "/docs",
         "version": "2.0.0",
         "environment": ENV,
         "database": database_info(),
@@ -486,31 +563,76 @@ def readiness():
 
 @app.get("/api/dashboard", tags=["Dashboard"])
 def get_dashboard(db: Session = Depends(get_db)):
-    """Summary stats for the dashboard page."""
+    """Summary stats for the public dashboard. Every figure comes from the database."""
     total_projects   = db.query(Project).count()
     active_projects  = db.query(Project).filter(Project.status == "ACTIVE").count()
     pending_projects = db.query(Project).filter(Project.status == "PENDING").count()
     total_credits    = db.query(func.sum(Credit.amount_cct)).scalar() or 0
     total_trades     = db.query(Trade).count()
     total_volume     = db.query(func.sum(Trade.total_inr)).scalar() or 0
-    avg_ndvi         = db.query(func.avg(NdviRecord.ndvi_value)).scalar() or 0
+    avg_ndvi         = db.query(func.avg(NdviRecord.ndvi_value)).scalar()  # NULLs ignored
+    ndvi_zones       = db.query(NdviRecord).filter(NdviRecord.ndvi_value.isnot(None)).count()
+    ndvi_updated     = db.query(func.max(NdviRecord.recorded_at)).scalar()
+
+    issued_tco2e = db.query(func.sum(CreditIssuance.issued_total_tco2e)).filter(
+        CreditIssuance.status == "ISSUED").scalar() or 0
+    retired_tco2e = db.query(func.sum(CreditRetirement.amount_tco2e)).filter(
+        CreditRetirement.status == "RETIRED").scalar() or 0
+    pipeline = dict(
+        db.query(CreditIssuance.status, func.count(CreditIssuance.id)).group_by(CreditIssuance.status).all()
+    )
+    by_type = dict(db.query(Project.type, func.count(Project.id)).group_by(Project.type).all())
+    active_listings = db.query(LandListing).filter(LandListing.status == "active").count()
 
     return {
-        "region":           "Mumbai / Thane",
-        "total_projects":   total_projects,
-        "active_projects":  active_projects,
-        "pending_projects": pending_projects,
-        "total_credits_cct": int(total_credits),
-        "total_trades":     total_trades,
-        "total_volume_inr": round(total_volume, 2),
-        "cct_price_inr":    1240,
-        "avg_ndvi_region":  round(avg_ndvi, 3),
+        "region":             "Mumbai / Thane",
+        "total_projects":     total_projects,
+        "active_projects":    active_projects,
+        "pending_projects":   pending_projects,
+        "total_credits_cct":  int(total_credits),
+        "total_trades":       total_trades,
+        "total_volume_inr":   round(total_volume, 2),
+        # No live market feed exists; this is a fixed indicative price.
+        "cct_price_inr":      1240,
+        "price_is_indicative": True,
+        "avg_ndvi_region":    round(avg_ndvi, 3) if avg_ndvi is not None else None,
+        "ndvi_zones":         ndvi_zones,
+        "ndvi_updated_at":    ndvi_updated.isoformat() if ndvi_updated else None,
+        "issued_tco2e":       round(issued_tco2e, 2),
+        "retired_tco2e":      round(retired_tco2e, 2),
+        "issuance_pipeline":  pipeline,
+        "projects_by_type":   by_type,
+        "active_listings":    active_listings,
+        "recent_activity":    _recent_activity(db),
         "data_sources": [
             "OpenStreetMap Overpass API",
             "NASA MODIS MOD13Q1",
             "Open-Meteo Forecast API",
         ],
     }
+
+
+def _recent_activity(db: Session, limit: int = 8) -> list:
+    """Latest platform events across trades, mints, issuances and retirements."""
+    events = []
+    for t in db.query(Trade).order_by(Trade.traded_at.desc()).limit(limit):
+        events.append({"kind": "trade", "at": t.traded_at,
+                       "text": f"{t.trade_type} {t.amount_cct:,} CCT at ₹{t.price_inr:,.0f}"})
+    for c in db.query(Credit).order_by(Credit.minted_at.desc()).limit(limit):
+        project = db.query(Project).filter(Project.id == c.project_id).first()
+        events.append({"kind": "mint", "at": c.minted_at,
+                       "text": f"{c.amount_cct:,} CCT minted for {project.name if project else f'project #{c.project_id}'}"})
+    for i in (db.query(CreditIssuance).filter(CreditIssuance.status == "ISSUED")
+              .order_by(CreditIssuance.issued_at.desc()).limit(limit)):
+        events.append({"kind": "issuance", "at": i.issued_at,
+                       "text": f"{(i.issued_total_tco2e or 0):,.0f} tCO₂e issued · {i.registry_serial_number or 'serial pending'}"})
+    for r in (db.query(CreditRetirement).filter(CreditRetirement.status == "RETIRED")
+              .order_by(CreditRetirement.retired_at.desc()).limit(limit)):
+        events.append({"kind": "retirement", "at": r.retired_at,
+                       "text": f"{r.amount_tco2e:,.0f} tCO₂e retired for {r.beneficiary_name}"})
+    events = [e for e in events if e["at"]]
+    events.sort(key=lambda e: e["at"], reverse=True)
+    return [{**e, "at": e["at"].isoformat()} for e in events[:limit]]
 
 
 #  PROJECTS
@@ -540,7 +662,7 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/api/projects", status_code=201, tags=["Projects"])
-def create_project(data: ProjectCreate, db: Session = Depends(get_db)):
+def create_project(data: ProjectCreate, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     """Register a new carbon project."""
     project = Project(**data.dict())
     db.add(project)
@@ -550,7 +672,9 @@ def create_project(data: ProjectCreate, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/projects/{project_id}/status", tags=["Projects"])
-def update_project_status(project_id: int, body: StatusUpdate, db: Session = Depends(get_db)):
+def update_project_status(
+    project_id: int, body: StatusUpdate, db: Session = Depends(get_db), _admin: User = Depends(require_admin)
+):
     """Update project status (ACTIVE / REVIEW / REJECTED / PENDING)."""
     p = db.query(Project).filter(Project.id == project_id).first()
     if not p:
@@ -564,7 +688,7 @@ def update_project_status(project_id: int, body: StatusUpdate, db: Session = Dep
 
 
 @app.delete("/api/projects/{project_id}", tags=["Projects"])
-def delete_project(project_id: int, db: Session = Depends(get_db)):
+def delete_project(project_id: int, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     """Delete a project (use carefully)."""
     p = db.query(Project).filter(Project.id == project_id).first()
     if not p:
@@ -583,7 +707,7 @@ def get_credits(db: Session = Depends(get_db)):
 
 
 @app.post("/api/credits/mint", status_code=201, tags=["Credits"])
-def mint_credits(data: CreditMint, db: Session = Depends(get_db)):
+def mint_credits(data: CreditMint, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     """Mint CCT tokens for a verified project."""
     project = db.query(Project).filter(Project.id == data.project_id).first()
     if not project:
@@ -622,13 +746,13 @@ def mint_credits(data: CreditMint, db: Session = Depends(get_db)):
 #  TRADES
 
 @app.get("/api/trades", tags=["Trades"])
-def get_trades(db: Session = Depends(get_db)):
-    """List all trades, newest first."""
-    return db.query(Trade).order_by(Trade.traded_at.desc()).all()
+def get_trades(limit: int = 50, db: Session = Depends(get_db)):
+    """List recent trades, newest first."""
+    return db.query(Trade).order_by(Trade.traded_at.desc()).limit(min(max(limit, 1), 200)).all()
 
 
 @app.post("/api/trades", status_code=201, tags=["Trades"])
-def create_trade(data: TradeCreate, db: Session = Depends(get_db)):
+def create_trade(data: TradeCreate, db: Session = Depends(get_db), _user: User = Depends(require_trader)):
     """Execute a BUY or SELL trade."""
     if data.trade_type.upper() not in {"BUY", "SELL"}:
         raise HTTPException(status_code=400, detail="trade_type must be BUY or SELL")
@@ -673,6 +797,7 @@ def get_recent_blockchain_events():
             blockchain.get_recent_mint_events()
             + blockchain.get_recent_trade_events()
             + blockchain.get_recent_lease_milestone_events()
+            + blockchain.get_recent_retire_events()
         )
     except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -691,6 +816,15 @@ def get_lease_blockchain_events(contract_id: int):
             limit=100,
             contract_id=contract_id,
         )
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/blockchain/token", tags=["Blockchain"])
+def get_token_supply_stats():
+    """Return live CCT supply figures for the token card on the public demo."""
+    try:
+        return blockchain.get_token_supply()
     except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -738,6 +872,7 @@ def get_mumbai_ndvi(db: Session = Depends(get_db)):
                 "lat":        z.lat,
                 "lon":        z.lon,
                 "health":     (
+                    "NOT_MEASURED" if z.ndvi_value is None else
                     "EXCELLENT" if z.ndvi_value >= 0.65 else
                     "GOOD"      if z.ndvi_value >= 0.50 else
                     "MODERATE"  if z.ndvi_value >= 0.35 else
@@ -750,7 +885,7 @@ def get_mumbai_ndvi(db: Session = Depends(get_db)):
     }
 
 @app.post("/api/ndvi/refresh", tags=["Satellite"])
-def refresh_ndvi(db: Session = Depends(get_db)):
+def refresh_ndvi(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     """
     Pulls REAL current NDVI from NASA MODIS for every tracked zone
     and updates the database. Can be slow (2 live calls per zone)
@@ -875,6 +1010,26 @@ def get_mumbai_weather():
 
 #  REGION SUMMARY  (All real data in one call — great for demo)
 
+@app.post("/api/calculator/recommend", tags=["Calculator"])
+def calculator_recommend(body: OffsetRequest, request: Request, db: Session = Depends(get_db)):
+    """Offset plan for the footprint calculator (Claude when configured, rule-based otherwise)."""
+    projects = [
+        ProjectInfo(
+            name=p.name,
+            type=p.type,
+            pact_score=p.pact_score,
+            tokens_available=p.tokens_issued or 0,
+            area_ha=p.area_ha,
+        )
+        for p in db.query(Project).filter(Project.status == "ACTIVE").all()
+    ]
+    client_ip = request.client.host if request.client else "unknown"
+    allow_ai = ai_limiter.retry_after(client_ip) == 0
+    if allow_ai and os.getenv("ANTHROPIC_API_KEY"):
+        ai_limiter.record(client_ip)
+    return recommend(body, projects, allow_ai)
+
+
 @app.get("/api/region/mumbai", tags=["Dashboard"])
 def get_region_summary(db: Session = Depends(get_db)):
     """
@@ -937,6 +1092,12 @@ def get_region_summary(db: Session = Depends(get_db)):
 
 #  ENTRY POINT
 
+# Frontend is served from the same origin as the API so session cookies, CSP and
+# CORS stay simple. Mounted last so every /api route above takes precedence.
+if os.path.isdir(FRONTEND_DIR):
+    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+
+
 if __name__ == "__main__":
     db_info = database_info()
     print(f"\n[DB] Using {db_info['driver']} — {db_info['url_masked']}")
@@ -944,8 +1105,9 @@ if __name__ == "__main__":
     seed_database()
     seed_users(SessionLocal())
     print(f"\nStarting CarbonChain API ({ENV} mode)...")
-    print("API Docs  -> http://localhost:8000/docs")
-    print("Login     -> http://127.0.0.1:8080/login.html")
+    print(f"App       -> http://127.0.0.1:{PORT}/")
+    print(f"Login     -> http://127.0.0.1:{PORT}/login.html")
+    print(f"API Docs  -> http://127.0.0.1:{PORT}/docs")
     print("Region    -> Mumbai / Thane, Maharashtra")
     if ENV != "production":
         print("Demo accounts:")
@@ -956,4 +1118,10 @@ if __name__ == "__main__":
         print("HTTPS redirect: ENABLED")
         print(f"CORS origins: {_origins}")
     print()
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=(ENV != "production"))
+    uvicorn.run(
+        "main:app",
+        host=os.getenv("HOST", "0.0.0.0"),
+        port=PORT,
+        reload=(ENV != "production"),
+        proxy_headers=True,
+    )

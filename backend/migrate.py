@@ -44,6 +44,11 @@ def migrate_schema():
         "credits": [("tx_hash", "VARCHAR"), ("block_number", "INTEGER")],
         "trades": [("tx_hash", "VARCHAR"), ("block_number", "INTEGER")],
         "lease_contracts": [("tx_hash", "VARCHAR")],
+        "credit_issuances": [
+            ("minted_cct", "INTEGER"),
+            ("tx_hash", "VARCHAR"),
+            ("block_number", "INTEGER"),
+        ],
     }
     with engine.begin() as conn:
         for table_name, additions in legacy_columns.items():
@@ -56,12 +61,14 @@ def migrate_schema():
                         text(f"ALTER TABLE {table_name} ADD COLUMN {col} {typedef}")
                     )
 
-    # Ensure new tables exist (lease_contracts, inquiry_messages, refresh_tokens, credit_issuances)
+    # Ensure new tables exist (lease_contracts, inquiry_messages, refresh_tokens,
+    # credit_issuances, credit_retirements)
     # These are created via Base.metadata.create_all, but we call it here as safety net
     from models.lease_contract import LeaseContract
     from models.inquiry_message import InquiryMessage
     from models.refresh_token import RefreshToken
     from models.credit_issuance import CreditIssuance
+    from models.credit_retirement import CreditRetirement
 
     Base.metadata.create_all(bind=engine)
 
@@ -71,3 +78,10 @@ def migrate_schema():
         if "pdf_path" not in existing:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE credit_issuances ADD COLUMN pdf_path VARCHAR"))
+
+    # Older seeds stored 0.0 as a "not measured yet" placeholder, which the UI then
+    # showed as bare ground. MODIS never reports exactly 0.000 over these forest and
+    # mangrove points, so treat those rows as unmeasured until a real refresh runs.
+    if "ndvi_records" in inspector.get_table_names():
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE ndvi_records SET ndvi_value = NULL WHERE ndvi_value = 0.0"))

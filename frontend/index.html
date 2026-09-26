@@ -4,7 +4,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CarbonChain — Digital Carbon Credit System</title>
+  <title>CarbonChain · Mumbai &amp; Thane Carbon Registry</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23080d0a%27/%3E%3Cpath d=%27M16 5c-6 5-9 10-9 14a9 9 0 0 0 18 0c0-4-3-9-9-14z%27 fill=%27%2322c55e%27/%3E%3C/svg%3E">
   <link
     href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap"
     rel="stylesheet">
@@ -15,6 +16,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css" />
   <link rel="stylesheet" href="css/map.css">
+  <link rel="stylesheet" href="css/public.css">
 </head>
 
 <body>
@@ -41,58 +43,60 @@
   </nav>
 
   <!-- TOAST -->
-  <div id="toast"></div>
+  <div id="toast" aria-live="polite"></div>
 
   <!-- DASHBOARD -->
   <div class="page active" id="page-dashboard">
     <div class="hero">
-      <div class="hero-label">// Global Carbon Registry</div>
+      <div class="hero-label">// Mumbai &amp; Thane carbon registry</div>
       <div class="hero-title">CARBON<br><span>CHAIN</span></div>
-      <div class="hero-sub">AI-verified, blockchain-registered carbon credits. Transparent, comparable, and liquid —
-        powered by satellite data and the PACT methodology.</div>
-      <div class="hero-sub" style="color:var(--amber);font-size:11px;margin-top:8px;">
-        Demonstration dashboard: headline metrics, charts, and trading-book values are illustrative until backed by live market data.
-      </div>
+      <div class="hero-sub">Satellite-screened forest and mangrove land, third-party verified credits, and an on-chain
+        record of every issuance, trade and retirement.</div>
       <div class="hero-meta">
         <div class="hero-stat">
-          <div class="hero-stat-val">14.2M</div>
-          <div class="hero-stat-lab">// tCO₂ Verified</div>
+          <div class="hero-stat-val" id="hs-projects">—</div>
+          <div class="hero-stat-lab">// Projects tracked</div>
         </div>
         <div class="hero-stat">
-          <div class="hero-stat-val">₹847Cr</div>
-          <div class="hero-stat-lab">// Market Value</div>
+          <div class="hero-stat-val" id="hs-issued">—</div>
+          <div class="hero-stat-lab">// tCO₂e issued</div>
         </div>
         <div class="hero-stat">
-          <div class="hero-stat-val">312</div>
-          <div class="hero-stat-lab">// Active Projects</div>
+          <div class="hero-stat-val" id="hs-retired">—</div>
+          <div class="hero-stat-lab">// tCO₂e retired</div>
         </div>
         <div class="hero-stat">
-          <div class="hero-stat-val">98.4%</div>
-          <div class="hero-stat-lab">// Accuracy Rate</div>
+          <div class="hero-stat-val" id="hs-ndvi">—</div>
+          <div class="hero-stat-lab">// Avg regional NDVI</div>
         </div>
+      </div>
+      <div class="public-cta">
+        <a class="btn btn-green" href="login.html#register">List your land</a>
+        <a class="btn btn-outline" href="login.html#register">Offset as a company</a>
+        <span class="public-status" id="dashboard-status" role="status"></span>
       </div>
     </div>
 
     <div class="metrics-grid">
       <div class="metric-card">
-        <div class="metric-label">// Credits Issued (MTD)</div>
-        <div class="metric-val green">2.4M</div>
-        <div class="metric-change up">↑ 18.3% vs last month</div>
+        <div class="metric-label">// CCT minted</div>
+        <div class="metric-val green" id="m-minted">—</div>
+        <div class="metric-change">1 CCT = 1 tCO₂e</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">// Avg Credit Price</div>
-        <div class="metric-val amber">₹1,240</div>
-        <div class="metric-change up">↑ 4.2% this week</div>
+        <div class="metric-label">// Recorded trades</div>
+        <div class="metric-val blue" id="m-trades">—</div>
+        <div class="metric-change" id="m-volume">—</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">// Credits Retired</div>
-        <div class="metric-val blue">890K</div>
-        <div class="metric-change up">↑ 22.1% this quarter</div>
+        <div class="metric-label">// Land open to companies</div>
+        <div class="metric-val amber" id="m-listings">—</div>
+        <div class="metric-change">KYC-verified listings</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">// Fraud Prevented</div>
-        <div class="metric-val red">147</div>
-        <div class="metric-change">Fraudulent claims blocked</div>
+        <div class="metric-label">// Indicative CCT price</div>
+        <div class="metric-val" id="m-price">—</div>
+        <div class="metric-change">Fixed reference price, no live market feed</div>
       </div>
     </div>
 
@@ -100,104 +104,24 @@
       <div class="section-2col">
         <div>
           <div class="section-head">
-            <div class="section-title">Illustrative Activity</div><span class="badge badge-amber">DEMO DATA</span>
+            <div class="section-title">Recent Activity</div><span class="badge badge-green">LIVE</span>
           </div>
           <div class="feed" id="live-feed">
-            <div class="feed-item">
-              <div class="feed-dot green"></div>
-              <div class="feed-text">Sundarbans Mangrove Project — 1,200 tCO₂ verified <span>// Satellite scan
-                  complete</span></div>
-              <div class="feed-time">now</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot blue"></div>
-              <div class="feed-text">Token TKN#4821 retired by Tata Steel <span>// 500 tCO₂ offset</span></div>
-              <div class="feed-time">2m ago</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot amber"></div>
-              <div class="feed-text">Gujarat Wind Farm — PACT score: 87.4 <span>// AI evaluation complete</span></div>
-              <div class="feed-time">5m ago</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot green"></div>
-              <div class="feed-text">Madhya Pradesh Reforestation — 3,400 tCO₂ minted <span>// Block #28491</span></div>
-              <div class="feed-time">8m ago</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot red"></div>
-              <div class="feed-text">Project PKT-002 flagged — Leakage detected <span>// Manual review</span></div>
-              <div class="feed-time">12m ago</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot blue"></div>
-              <div class="feed-text">DEX trade — 2,000 CCT at ₹1,235 <span>// Settled on-chain</span></div>
-              <div class="feed-time">14m ago</div>
-            </div>
+            <div class="feed-item"><div class="feed-dot amber"></div><div class="feed-text">Loading activity…</div></div>
           </div>
         </div>
 
         <div>
           <div class="section-head">
-            <div class="section-title">Credit Issuance</div><span class="badge badge-blue">30D TREND</span>
+            <div class="section-title">Issuance Pipeline</div><span class="badge badge-blue">VERRA / GOLD STANDARD STYLE</span>
           </div>
-          <div class="card">
-            <div class="chart-wrap"><canvas id="chart-issuance"></canvas></div>
-            <div style="display:flex; gap:24px; margin-top:8px;">
-              <div>
-                <div style="font-size:11px; color:var(--text3); font-family:var(--mono);">ISSUED</div>
-                <div style="color:var(--green); font-family:var(--display); font-size:28px;">2.4M</div>
-              </div>
-              <div>
-                <div style="font-size:11px; color:var(--text3); font-family:var(--mono);">RETIRED</div>
-                <div style="color:var(--blue); font-family:var(--display); font-size:28px;">890K</div>
-              </div>
-              <div>
-                <div style="font-size:11px; color:var(--text3); font-family:var(--mono);">PENDING</div>
-                <div style="color:var(--amber); font-family:var(--display); font-size:28px;">340K</div>
-              </div>
-            </div>
-          </div>
+          <div class="card" id="issuance-pipeline"><div class="card-sub">Loading…</div></div>
 
           <div style="margin-top:20px;">
             <div class="section-head">
-              <div class="section-title">Project Types</div>
+              <div class="section-title">Project Mix</div>
             </div>
-            <div class="card">
-              <div style="display:flex; flex-direction:column; gap:14px;">
-                <div>
-                  <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:4px;">
-                    <span>Reforestation</span><span style="color:var(--green); font-family:var(--mono);">38%</span>
-                  </div>
-                  <div class="progress-bar">
-                    <div class="progress-fill green" style="width:38%"></div>
-                  </div>
-                </div>
-                <div>
-                  <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:4px;">
-                    <span>Renewable Energy</span><span style="color:var(--amber); font-family:var(--mono);">29%</span>
-                  </div>
-                  <div class="progress-bar">
-                    <div class="progress-fill amber" style="width:29%"></div>
-                  </div>
-                </div>
-                <div>
-                  <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:4px;">
-                    <span>Soil Carbon</span><span style="color:var(--blue); font-family:var(--mono);">19%</span></div>
-                  <div class="progress-bar">
-                    <div class="progress-fill blue" style="width:19%"></div>
-                  </div>
-                </div>
-                <div>
-                  <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:4px;">
-                    <span>Methane Capture</span><span style="color:var(--text3); font-family:var(--mono);">14%</span>
-                  </div>
-                  <div class="progress-bar">
-                    <div class="progress-fill green" style="width:14%; opacity:0.4;"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <div class="card" id="project-mix"><div class="card-sub">Loading…</div></div>
           </div>
         </div>
       </div>
@@ -209,100 +133,54 @@
     <div class="section">
       <div class="section-head">
         <div>
-          <div class="section-title">Satellite Data Layer</div>
-          <div class="section-sub">// Real-time earth observation & climate datasets</div>
+          <div class="section-title">Satellite Data</div>
+          <div class="section-sub">// Regional vegetation index from NASA MODIS, per-parcel analysis from Sentinel-2 and GEDI</div>
         </div>
-        <button class="btn btn-green" id="btn-run-satellite">⟳ Run New Scan</button>
+        <button class="btn btn-green" id="btn-run-satellite" title="Admin sign-in required">⟳ Refresh MODIS NDVI</button>
       </div>
 
       <div class="section-3col" style="margin-bottom:24px;">
         <div class="card">
-          <div class="card-title">// Active Satellites</div>
-          <div class="card-val">24</div>
-          <div class="card-sub">Sentinel-2, Landsat-9, MODIS, Planet Labs coverage active</div>
+          <div class="card-title">// NDVI zones tracked</div>
+          <div class="card-val" id="sat-zones">—</div>
+          <div class="card-sub">Forest and mangrove zones across Mumbai and Thane</div>
         </div>
         <div class="card">
-          <div class="card-title">// Scans Today</div>
-          <div class="card-val" style="color:var(--green);">1,847</div>
-          <div class="card-sub">Across 312 registered carbon project areas</div>
+          <div class="card-title">// Average NDVI</div>
+          <div class="card-val" style="color:var(--green);" id="sat-avg">—</div>
+          <div class="card-sub">0 = bare ground, 1 = dense healthy canopy</div>
         </div>
         <div class="card">
-          <div class="card-title">// Coverage</div>
-          <div class="card-val" style="color:var(--blue);">98.2%</div>
-          <div class="card-sub">Of all registered project geofences within last 24h</div>
+          <div class="card-title">// Last refreshed</div>
+          <div class="card-val" style="color:var(--blue);font-size:26px;" id="sat-updated">—</div>
+          <div class="card-sub">NASA MODIS MOD13Q1, 250 m, 16-day composite</div>
         </div>
       </div>
 
       <div class="section-2col">
         <div>
-          <div class="card-title" style="margin-bottom:12px;">// Recent Satellite Passes</div>
-          <div class="sat-grid" id="sat-grid"></div>
+          <div class="card-title" style="margin-bottom:12px;">// NDVI by zone</div>
+          <div class="ndvi-zone-list" id="sat-grid"></div>
         </div>
 
         <div>
-          <div class="card-title" style="margin-bottom:12px;">// NDVI Analysis Queue</div>
-          <div class="feed">
-            <div class="feed-item">
-              <div class="feed-dot green"></div>
-              <div class="feed-text">Sentinel-2 Pass — Sundarbans <span>// NDVI: 0.82 | Biomass: HIGH</span></div>
-              <div class="feed-time">Live</div>
+          <div class="card">
+            <div class="card-title">// Data sources</div>
+            <div class="source-list">
+              <div><strong>NASA MODIS MOD13Q1</strong><span>Regional NDVI for tracked zones</span></div>
+              <div><strong>Sentinel-2 L2A</strong><span>Parcel NDVI / EVI via Element84 STAC</span></div>
+              <div><strong>GEDI L4A</strong><span>Above-ground biomass footprints, where coverage exists</span></div>
+              <div><strong>AGBD-Lite</strong><span>Random-forest biomass model when GEDI is sparse (hold-out R² ≈ 0.83)</span></div>
+              <div><strong>Open-Meteo</strong><span>Live local weather</span></div>
+              <div><strong>OpenStreetMap</strong><span>Forest and mangrove boundaries</span></div>
             </div>
-            <div class="feed-item">
-              <div class="feed-dot green"></div>
-              <div class="feed-text">Landsat-9 Pass — Western Ghats <span>// NDVI: 0.79 | Carbon: 142t/ha</span></div>
-              <div class="feed-time">4m</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot amber"></div>
-              <div class="feed-text">MODIS — Rajasthan Solar Farm <span>// Reflectance: processing</span></div>
-              <div class="feed-time">9m</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot blue"></div>
-              <div class="feed-text">Planet Lab — Odisha Mangroves <span>// 3m resolution acquired</span></div>
-              <div class="feed-time">14m</div>
-            </div>
-            <div class="feed-item">
-              <div class="feed-dot green"></div>
-              <div class="feed-text">Sentinel-1 SAR — Bihar Wetlands <span>// Biomass density mapped</span></div>
-              <div class="feed-time">22m</div>
-            </div>
-          </div>
-
-          <div class="card" style="margin-top:20px;">
-            <div class="card-title">// Data Parameters Tracked</div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                NDVI Index</div>
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                Biomass Density</div>
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                Land Cover Change</div>
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                CO₂ Flux Rate</div>
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                Deforestation Risk</div>
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                Soil Moisture</div>
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                Surface Temperature</div>
-              <div
-                style="font-family:var(--mono); font-size:11px; color:var(--text2); padding:8px; background:var(--bg3); border-radius:4px;">
-                Albedo / Reflectance</div>
-            </div>
+            <p class="card-sub" style="margin-top:12px;">Satellite figures are screening estimates. Credits are only issued after
+              third-party verification.</p>
           </div>
         </div>
       </div>
     </div>
   </div>
-
 
   <!-- BLOCKCHAIN -->
   <div class="page" id="page-blockchain">
@@ -310,31 +188,31 @@
       <div class="section-head">
         <div>
           <div class="section-title">Blockchain Registry</div>
-          <div class="section-sub">// Immutable carbon credit ledger — PoS energy-efficient chain</div>
+          <div class="section-sub">// Every mint, trade, lease milestone and retirement is written to the chain</div>
         </div>
-        <button class="btn btn-green" id="btn-refresh-chain">⟳ Refresh Chain</button>
+        <button class="btn btn-green" id="btn-refresh-chain">⟳ Refresh</button>
       </div>
 
       <div class="section-3col" style="margin-bottom:24px;">
         <div class="card">
-          <div class="card-title">// Chain Height</div>
+          <div class="card-title">// Chain height</div>
           <div class="card-val green" id="chain-height">—</div>
-          <div class="card-sub">Latest Hardhat testnet block</div>
+          <div class="card-sub">Latest block on the configured network</div>
         </div>
         <div class="card">
-          <div class="card-title">// Total Tokens</div>
-          <div class="card-val" style="color:var(--blue);">14.2M CCT</div>
-          <div class="card-sub">Carbon Credit Tokens in circulation</div>
+          <div class="card-title">// Network</div>
+          <div class="card-val" style="color:var(--blue);font-size:26px;" id="chain-network">—</div>
+          <div class="card-sub">Local Hardhat node in development</div>
         </div>
         <div class="card">
-          <div class="card-title">// Energy/Block</div>
-          <div class="card-val" style="color:var(--green);">0.001 kWh</div>
-          <div class="card-sub">PoS consensus — 99.9% less than PoW</div>
+          <div class="card-title">// CCT in circulation</div>
+          <div class="card-val" style="color:var(--green);" id="chain-circulating">—</div>
+          <div class="card-sub">Minted minus retired (burned)</div>
         </div>
       </div>
 
       <div class="card" style="margin-bottom:24px; padding:16px;">
-        <div class="card-title">// Live Chain Explorer</div>
+        <div class="card-title">// Chain explorer</div>
         <div class="chain-wrap">
           <div class="chain" id="chain-display"></div>
         </div>
@@ -342,63 +220,50 @@
 
       <div class="section-2col">
         <div class="card">
-          <div class="card-title">// Mint Carbon Credit Token</div>
-          <div class="form-group"><label class="form-label">Project ID</label><input class="form-input"
-              id="mint-project" value="PKT-001 — Sundarbans Mangrove"></div>
-          <div class="form-group"><label class="form-label">Verified tCO₂ Amount</label><input class="form-input"
-              id="mint-amount" type="number" value="1200"></div>
-          <div class="form-group"><label class="form-label">PACT Score</label><input class="form-input" id="mint-pact"
-              value="91.2"></div>
-          <div class="form-group"><label class="form-label">Recipient Wallet</label><input class="form-input"
-              id="mint-wallet" placeholder="0x70997970C51812dc3A010C7d01b50e0d17dc79C8">
-            <div style="font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:6px;">Hardhat demo: 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 or 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC</div>
-          <button class="btn btn-green btn-full" id="btn-mint-token">⬡ MINT TOKEN ON-CHAIN</button>
+          <div class="card-title">// Mint carbon credit tokens</div>
+          <p class="card-sub" style="margin-bottom:16px;">Admin only. Credits are normally minted automatically when an
+            admin issues verified credits in the Admin Portal; this form is for legacy demo projects.</p>
+          <div class="form-group"><label class="form-label" for="mint-project">Project</label>
+            <select class="form-select" id="mint-project"><option value="">Loading projects…</option></select></div>
+          <div class="form-group"><label class="form-label" for="mint-amount">Verified tCO₂e</label><input class="form-input"
+              id="mint-amount" type="number" min="1" value="1200"></div>
+          <div class="form-group"><label class="form-label" for="mint-pact">PACT score</label><input class="form-input"
+              id="mint-pact" type="number" min="0" max="100" step="0.1" value="85"></div>
+          <div class="form-group"><label class="form-label" for="mint-wallet">Recipient wallet</label><input class="form-input"
+              id="mint-wallet" placeholder="0x…">
+            <div class="form-help">Hardhat test accounts: 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 or 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC</div>
+          </div>
+          <button class="btn btn-green btn-full" id="btn-mint-token">⬡ Mint on-chain</button>
         </div>
 
         <div>
           <div class="token-card">
             <div class="token-symbol">CCT</div>
             <div class="token-name">// CARBON CREDIT TOKEN — ERC-20</div>
-            <div class="card-sub" style="margin-top:8px; font-size:13px;">Each CCT = 1 verified tonne CO₂ equivalent.
-              Backed by satellite-verified carbon reduction data and AI-scored PACT methodology.</div>
+            <div class="card-sub" style="margin-top:8px; font-size:13px;">Each CCT represents one verified tonne of CO₂e.
+              Retiring a credit burns its token so it can never be resold or counted twice.</div>
             <div class="token-detail">
               <div class="token-detail-item">
-                <div class="token-detail-label">TOTAL SUPPLY</div>
-                <div class="token-detail-val">14,200,000</div>
+                <div class="token-detail-label">TOTAL MINTED</div>
+                <div class="token-detail-val" id="token-minted">—</div>
               </div>
               <div class="token-detail-item">
                 <div class="token-detail-label">CIRCULATING</div>
-                <div class="token-detail-val">13,310,000</div>
+                <div class="token-detail-val" id="token-circulating">—</div>
               </div>
               <div class="token-detail-item">
                 <div class="token-detail-label">RETIRED</div>
-                <div class="token-detail-val">890,000</div>
+                <div class="token-detail-val" id="token-retired">—</div>
               </div>
             </div>
           </div>
 
           <div class="card" style="margin-top:16px;">
-            <div class="card-title">// Recent On-Chain Transactions</div>
-            <div class="feed" style="border:none; border-radius:0;">
-              <div class="feed-item" style="border-radius:0;">
-                <div class="feed-dot green"></div>
-                <div class="feed-text">MINT 1,200 CCT → 0x7f3a...9b21 <span>// Block #28492</span></div>
-                <div class="feed-time">1m</div>
-              </div>
-              <div class="feed-item" style="border-radius:0;">
-                <div class="feed-dot blue"></div>
-                <div class="feed-text">RETIRE 500 CCT — Tata Steel <span>// Block #28491</span></div>
-                <div class="feed-time">3m</div>
-              </div>
+            <div class="card-title">// Recent on-chain transactions</div>
+            <div class="feed" id="chain-feed" style="border:none; border-radius:0;">
               <div class="feed-item" style="border-radius:0;">
                 <div class="feed-dot amber"></div>
-                <div class="feed-text">TRANSFER 2,000 CCT → DEX Pool <span>// Block #28489</span></div>
-                <div class="feed-time">6m</div>
-              </div>
-              <div class="feed-item" style="border-radius:0;">
-                <div class="feed-dot green"></div>
-                <div class="feed-text">MINT 3,400 CCT → 0xac9d...12fe <span>// Block #28488</span></div>
-                <div class="feed-time">11m</div>
+                <div class="feed-text">Loading on-chain activity…</div>
               </div>
             </div>
           </div>
@@ -412,160 +277,60 @@
     <div class="section">
       <div class="section-head">
         <div>
-          <div class="section-title">Token Trading</div>
-          <div class="section-sub">// Decentralised carbon credit exchange</div>
+          <div class="section-title">Trades</div>
+          <div class="section-sub">// Recorded CCT trades, each logged on the chain registry</div>
         </div>
-        <div style="display:flex;gap:8px;"><span class="badge badge-green">DEX LIVE</span><span
-            class="badge badge-blue">CCT/INR</span></div>
       </div>
 
       <div class="section-3col" style="margin-bottom:24px;">
         <div class="card">
-          <div class="card-title">// CCT Price</div>
-          <div class="card-val amber">₹1,240</div>
-          <div class="metric-change up">↑ ₹52 (4.2%) today</div>
+          <div class="card-title">// Indicative CCT price</div>
+          <div class="card-val amber" id="t-price">—</div>
+          <div class="card-sub">Fixed reference price, not a live market quote</div>
         </div>
         <div class="card">
-          <div class="card-title">// 24h Volume</div>
-          <div class="card-val green">₹4.8Cr</div>
-          <div class="metric-change up">↑ 34% vs yesterday</div>
+          <div class="card-title">// Total volume</div>
+          <div class="card-val green" id="t-volume">—</div>
+          <div class="card-sub">All recorded trades</div>
         </div>
         <div class="card">
-          <div class="card-title">// Pool Liquidity <span class="badge badge-amber">SIMULATED</span></div>
-          <div class="card-val blue">₹22.3Cr</div>
-          <div class="card-sub">Across 4 active pools</div>
+          <div class="card-title">// Trades recorded</div>
+          <div class="card-val blue" id="t-count">—</div>
+          <div class="card-sub">Buy and sell orders</div>
         </div>
       </div>
 
       <div class="section-2col">
-        <div>
-          <div class="card">
-            <div class="card-title">// Place Trade</div>
-            <div
-              style="display:flex; gap:0; margin-bottom:20px; border:1px solid var(--border); border-radius:4px; overflow:hidden;">
-              <button class="btn" id="trade-buy"
-                style="flex:1; border:none; border-radius:0; background:var(--green-glow); color:var(--green);">BUY
-                CCT</button>
-              <button class="btn" id="trade-sell"
-                style="flex:1; border:none; border-radius:0; background:transparent; color:var(--text3);">SELL
-                CCT</button>
-            </div>
-            <div class="form-group"><label class="form-label">Amount (CCT Tokens)</label><input class="form-input"
-                id="trade-amount" type="number" value="100"></div>
-            <div class="form-group"><label class="form-label">Price per CCT (₹)</label><input class="form-input"
-                id="trade-price" value="1240"></div>
-            <div
-              style="background:var(--bg3); border:1px solid var(--border); border-radius:4px; padding:16px; margin-bottom:20px;">
-              <div style="display:flex; justify-content:space-between; margin-bottom:8px;"><span
-                  style="font-family:var(--mono); font-size:11px; color:var(--text3);">SUBTOTAL</span><span
-                  style="font-family:var(--mono); font-size:13px;" id="trade-subtotal">₹1,24,000</span></div>
-              <div style="display:flex; justify-content:space-between; margin-bottom:8px;"><span
-                  style="font-family:var(--mono); font-size:11px; color:var(--text3);">PLATFORM FEE (0.3%)</span><span
-                  style="font-family:var(--mono); font-size:13px;" id="trade-fee">₹372</span></div>
-              <div
-                style="display:flex; justify-content:space-between; border-top:1px solid var(--border); padding-top:8px;">
-                <span style="font-family:var(--mono); font-size:11px; color:var(--green);">TOTAL</span><span
-                  style="font-family:var(--mono); font-size:15px; color:var(--green);" id="trade-total">₹1,24,372</span>
-              </div>
-            </div>
-            <button class="btn btn-amber btn-full" id="btn-trade-execute">⚡ EXECUTE TRADE</button>
+        <div class="card">
+          <div class="card-title">// Record a trade</div>
+          <p class="card-sub" style="margin-bottom:16px;">Requires a company or admin account.
+            <a href="login.html" style="color:var(--green);">Sign in</a></p>
+          <div class="trade-toggle" role="group" aria-label="Trade side">
+            <button class="btn trade-type-btn active" type="button" data-trade-type="BUY">Buy CCT</button>
+            <button class="btn trade-type-btn" type="button" data-trade-type="SELL">Sell CCT</button>
           </div>
-
-          <div class="card" style="margin-top:16px;">
-            <div class="card-title">// Liquidity Pools <span class="badge badge-amber">SIMULATED</span></div>
-            <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
-              <div
-                style="display:flex; align-items:center; justify-content:space-between; padding:10px; background:var(--bg3); border-radius:4px;">
-                <div>
-                  <div style="font-size:13px;">CCT / INR Pool A</div>
-                  <div style="font-family:var(--mono); font-size:10px; color:var(--text3);">Reforestation credits</div>
-                </div>
-                <div style="text-align:right;">
-                  <div style="font-family:var(--mono); font-size:12px; color:var(--green);">₹8.4Cr</div>
-                  <div style="font-family:var(--mono); font-size:10px; color:var(--text3);">APY: 12.4%</div>
-                </div>
-              </div>
-              <div
-                style="display:flex; align-items:center; justify-content:space-between; padding:10px; background:var(--bg3); border-radius:4px;">
-                <div>
-                  <div style="font-size:13px;">CCT / INR Pool B</div>
-                  <div style="font-family:var(--mono); font-size:10px; color:var(--text3);">Renewable energy credits
-                  </div>
-                </div>
-                <div style="text-align:right;">
-                  <div style="font-family:var(--mono); font-size:12px; color:var(--green);">₹6.1Cr</div>
-                  <div style="font-family:var(--mono); font-size:10px; color:var(--text3);">APY: 9.8%</div>
-                </div>
-              </div>
-              <div
-                style="display:flex; align-items:center; justify-content:space-between; padding:10px; background:var(--bg3); border-radius:4px;">
-                <div>
-                  <div style="font-size:13px;">CCT-PREM / INR Pool</div>
-                  <div style="font-family:var(--mono); font-size:10px; color:var(--text3);">PACT score ≥90 credits</div>
-                </div>
-                <div style="text-align:right;">
-                  <div style="font-family:var(--mono); font-size:12px; color:var(--amber);">₹7.8Cr</div>
-                  <div style="font-family:var(--mono); font-size:10px; color:var(--text3);">APY: 16.2%</div>
-                </div>
-              </div>
-            </div>
+          <div class="form-group"><label class="form-label" for="trade-amount">Amount (CCT)</label><input class="form-input"
+              id="trade-amount" type="number" min="1" value="100"></div>
+          <div class="form-group"><label class="form-label" for="trade-price">Price per CCT (₹)</label><input class="form-input"
+              id="trade-price" type="number" min="1" value="1240"></div>
+          <div class="trade-summary">
+            <div><span>SUBTOTAL</span><span id="trade-subtotal">—</span></div>
+            <div><span>PLATFORM FEE (0.3%)</span><span id="trade-fee">—</span></div>
+            <div class="total"><span>TOTAL</span><span id="trade-total">—</span></div>
           </div>
+          <button class="btn btn-amber btn-full" id="btn-trade-execute">Record trade</button>
         </div>
 
-        <div>
-          <div class="card" style="margin-bottom:16px;">
-            <div class="card-title">// CCT Price Chart (30D)</div>
-            <div class="chart-wrap"><canvas id="chart-price"></canvas></div>
-          </div>
-          <div class="card">
-            <div class="card-title">// Order Book <span class="badge badge-amber">SIMULATED</span></div>
-            <table>
-              <thead>
-                <tr>
-                  <th>Price (₹)</th>
-                  <th>Amount (CCT)</th>
-                  <th>Type</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td style="color:var(--green); font-family:var(--mono);">1,260</td>
-                  <td>850</td>
-                  <td><span class="badge badge-blue">ASK</span></td>
-                </tr>
-                <tr>
-                  <td style="color:var(--green); font-family:var(--mono);">1,255</td>
-                  <td>1,200</td>
-                  <td><span class="badge badge-blue">ASK</span></td>
-                </tr>
-                <tr>
-                  <td style="color:var(--green); font-family:var(--mono);">1,248</td>
-                  <td>3,400</td>
-                  <td><span class="badge badge-blue">ASK</span></td>
-                </tr>
-                <tr style="background:rgba(245,158,11,0.05);">
-                  <td style="color:var(--amber); font-family:var(--mono); font-weight:600;">1,240 ← LAST</td>
-                  <td>2,100</td>
-                  <td><span class="badge badge-amber">MID</span></td>
-                </tr>
-                <tr>
-                  <td style="color:var(--red); font-family:var(--mono);">1,232</td>
-                  <td>2,800</td>
-                  <td><span class="badge badge-red">BID</span></td>
-                </tr>
-                <tr>
-                  <td style="color:var(--red); font-family:var(--mono);">1,225</td>
-                  <td>1,500</td>
-                  <td><span class="badge badge-red">BID</span></td>
-                </tr>
-                <tr>
-                  <td style="color:var(--red); font-family:var(--mono);">1,218</td>
-                  <td>4,200</td>
-                  <td><span class="badge badge-red">BID</span></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+        <div class="card">
+          <div class="card-title">// Recent trades</div>
+          <table>
+            <thead>
+              <tr><th>Side</th><th>CCT</th><th>Price</th><th>Total</th><th>When</th></tr>
+            </thead>
+            <tbody id="trades-table">
+              <tr><td colspan="5" class="card-sub">Loading…</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -577,67 +342,52 @@
       <div class="section-head">
         <div>
           <div class="section-title">Project Registry</div>
-          <div class="section-sub">// All registered carbon projects on the CarbonChain network</div>
+          <div class="section-sub">// Forest and mangrove projects tracked in Mumbai / Thane</div>
         </div>
-        <button class="btn btn-green" id="btn-show-add-project">+ Register Project</button>
+        <button class="btn btn-green" id="btn-show-add-project" title="Admin sign-in required">+ Register project</button>
       </div>
 
-      <div id="add-project-form" style="display:none; margin-bottom:24px;">
+      <div id="add-project-form" hidden style="margin-bottom:24px;">
         <div class="card">
-          <div class="card-title">// Register New Carbon Project</div>
-          <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px;">
-            <div class="form-group"><label class="form-label">Project Name</label><input class="form-input"
-                id="new-proj-name" placeholder="e.g. Kerala Mangrove Restoration"></div>
-            <div class="form-group"><label class="form-label">Project Type</label><select class="form-select"
+          <div class="card-title">// Register new carbon project (admin)</div>
+          <div class="project-form-grid">
+            <div class="form-group"><label class="form-label" for="new-proj-name">Project name</label><input class="form-input"
+                id="new-proj-name" placeholder="e.g. Ulhas Creek Mangroves"></div>
+            <div class="form-group"><label class="form-label" for="new-proj-type">Project type</label><select class="form-select"
                 id="new-proj-type">
                 <option>Reforestation</option>
-                <option>Renewable Energy</option>
-                <option>Soil Carbon</option>
-                <option>Methane Capture</option>
                 <option>Mangrove</option>
+                <option>Soil Carbon</option>
               </select></div>
-            <div class="form-group"><label class="form-label">Location</label><input class="form-input"
-                id="new-proj-loc" placeholder="State, Country"></div>
-            <div class="form-group"><label class="form-label">Area (ha)</label><input class="form-input"
-                id="new-proj-area" type="number" placeholder="0"></div>
-            <div class="form-group"><label class="form-label">Claimed tCO₂/yr</label><input class="form-input"
-                id="new-proj-co2" type="number" placeholder="0"></div>
-            <div class="form-group"><label class="form-label">Developer Org</label><input class="form-input"
-                id="new-proj-org" placeholder="Organisation name"></div>
+            <div class="form-group"><label class="form-label" for="new-proj-loc">Location</label><input class="form-input"
+                id="new-proj-loc" placeholder="Area, district"></div>
+            <div class="form-group"><label class="form-label" for="new-proj-area">Area (ha)</label><input class="form-input"
+                id="new-proj-area" type="number" min="0" placeholder="0"></div>
+            <div class="form-group"><label class="form-label" for="new-proj-co2">Claimed tCO₂e/yr</label><input class="form-input"
+                id="new-proj-co2" type="number" min="0" placeholder="0"></div>
           </div>
           <div style="display:flex; gap:12px;">
-            <button class="btn btn-green" id="btn-register-project">✓ Register on CarbonChain</button>
+            <button class="btn btn-green" id="btn-register-project">✓ Register</button>
             <button class="btn btn-outline" id="btn-cancel-add-project">Cancel</button>
           </div>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card table-scroll">
         <table>
           <thead>
             <tr>
               <th>Project</th>
               <th>Type</th>
-              <th>Location</th>
               <th>Area</th>
-              <th>Claimed tCO₂</th>
-              <th>PACT Score</th>
-              <th>Tokens Issued</th>
+              <th>Claimed tCO₂e/yr</th>
+              <th>PACT score</th>
+              <th>CCT issued</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody id="projects-table">
-            <tr onclick="toast('Sundarbans — 14,200 CCT in circulation')">
-              <td>Sundarbans Mangrove Restoration<div class="mono">PKT-001 | 2021-2041</div>
-              </td>
-              <td>Mangrove</td>
-              <td>West Bengal</td>
-              <td>4,500 ha</td>
-              <td>18,200</td>
-              <td style="color:var(--green); font-family:var(--mono);">91.2</td>
-              <td style="color:var(--green); font-family:var(--mono);">14,200</td>
-              <td><span class="badge badge-green">ACTIVE</span></td>
-            </tr>
+            <tr><td colspan="7" class="card-sub">Loading…</td></tr>
           </tbody>
         </table>
       </div>
@@ -745,7 +495,7 @@
           <div class="section-title">Carbon Footprint Calculator</div>
           <div class="section-sub">// Calculate company emissions → CCT tokens needed to offset</div>
         </div>
-        <span class="badge badge-green">AI-POWERED</span>
+        <span class="badge badge-green">AI-ASSISTED</span>
       </div>
 
       <div class="section-2col">
@@ -763,7 +513,7 @@
 
             <div class="form-group">
               <label class="form-label">Industry Sector</label>
-              <select class="form-select" id="calc-sector" onchange="updateCalcSector()">
+              <select class="form-select" id="calc-sector">
                 <option value="manufacturing">Manufacturing</option>
                 <option value="it">IT / Technology</option>
                 <option value="finance">Finance / Banking</option>
@@ -788,8 +538,7 @@
                   <div class="calc-source-label">Scope 1 — Direct Emissions</div>
                   <div class="calc-source-sub">Fuel combustion, company vehicles, on-site processes</div>
                 </div>
-                <input class="form-input calc-source-input" id="calc-scope1" type="number" value="12400"
-                  oninput="recalcFootprint()">
+                <input class="form-input calc-source-input" id="calc-scope1" type="number" value="12400">
               </div>
 
               <div class="calc-source-row">
@@ -798,8 +547,7 @@
                   <div class="calc-source-label">Scope 2 — Electricity & Heat</div>
                   <div class="calc-source-sub">Purchased electricity, steam, cooling from grid</div>
                 </div>
-                <input class="form-input calc-source-input" id="calc-scope2" type="number" value="8200"
-                  oninput="recalcFootprint()">
+                <input class="form-input calc-source-input" id="calc-scope2" type="number" value="8200">
               </div>
 
               <div class="calc-source-row">
@@ -808,8 +556,7 @@
                   <div class="calc-source-label">Scope 3 — Value Chain</div>
                   <div class="calc-source-sub">Supply chain, employee travel, waste, product use</div>
                 </div>
-                <input class="form-input calc-source-input" id="calc-scope3" type="number" value="31000"
-                  oninput="recalcFootprint()">
+                <input class="form-input calc-source-input" id="calc-scope3" type="number" value="31000">
               </div>
             </div>
 
@@ -821,13 +568,12 @@
             <div class="form-group">
               <label class="form-label">Internal Reduction Target: <span id="calc-reduction-val"
                   style="color:var(--green); font-family:var(--mono);">20%</span></label>
-              <input type="range" class="form-range" id="calc-reduction" min="0" max="80" value="20"
-                oninput="updateReductionLabel(); recalcFootprint()">
+              <input type="range" class="form-range" id="calc-reduction" min="0" max="80" value="20">
             </div>
 
             <div class="form-group">
               <label class="form-label">Target Year</label>
-              <select class="form-select" id="calc-year" onchange="recalcFootprint()">
+              <select class="form-select" id="calc-year">
                 <option value="2025">2025 (Immediate)</option>
                 <option value="2027" selected>2027 (2 years)</option>
                 <option value="2030">2030 (Net Zero pathway)</option>
@@ -845,8 +591,8 @@
               </select>
             </div>
 
-            <button class="btn btn-green btn-full" id="btn-calc-ai" onclick="runCalcAI()">
-              <span id="calc-btn-text">▶ CALCULATE & GET AI RECOMMENDATIONS</span>
+            <button class="btn btn-green btn-full" id="btn-calc-ai">
+              <span id="calc-btn-text">▶ Get offset plan</span>
             </button>
           </div>
         </div>
@@ -874,7 +620,7 @@
             <div class="calc-summary-card">
               <div class="calc-summary-label">// Est. Cost</div>
               <div class="calc-summary-val" id="calc-cost-display" style="color:var(--blue);">₹5.1Cr</div>
-              <div class="calc-summary-unit">at ₹1,240 / CCT</div>
+              <div class="calc-summary-unit">at indicative ₹1,240 / CCT</div>
             </div>
           </div>
 
@@ -902,10 +648,10 @@
 
           <!-- AI Recommendations (shown after button click) -->
           <div class="card" style="margin-top:16px;" id="calc-ai-output">
-            <div class="card-title">// AI Offset Recommendations</div>
+            <div class="card-title">// Offset plan</div>
             <div id="calc-ai-placeholder"
               style="color:var(--text3); font-family:var(--mono); font-size:12px; padding:30px 0; text-align:center;">
-              Fill in your emissions profile and click<br>Calculate to get AI recommendations...
+              Fill in your emissions profile and click<br>Get offset plan.
             </div>
             <div id="calc-ai-result" style="display:none;"></div>
           </div>
@@ -919,6 +665,8 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
   <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/ui.js"></script>
   <script src="js/app.js"></script>
 </body>
 

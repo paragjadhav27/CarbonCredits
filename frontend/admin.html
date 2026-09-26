@@ -3,60 +3,120 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CarbonChain — Admin Portal</title>
+  <title>Admin Portal · CarbonChain</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%23080d0a%27/%3E%3Cpath d=%27M16 5c-6 5-9 10-9 14a9 9 0 0 0 18 0c0-4-3-9-9-14z%27 fill=%27%2322c55e%27/%3E%3C/svg%3E">
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
   <link rel="stylesheet" href="css/auth.css">
+  <link rel="stylesheet" href="css/portal.css">
 </head>
 <body>
-  <div id="toast"></div>
-  <nav class="portal-nav">
-    <div>
-      <div class="portal-nav-title">Admin Portal</div>
+  <div id="toast" aria-live="polite"></div>
+  <header class="portal-nav">
+    <a class="portal-brand" href="#overview">
+      <span class="logo">CARBON<span>CHAIN</span></span>
+      <span class="portal-nav-title">Admin Portal</span>
+    </a>
+    <div class="portal-nav-actions">
       <div class="portal-nav-user" id="nav-user"></div>
+      <a href="index.html" class="btn btn-outline btn-sm">Public site</a>
+      <button class="btn btn-outline btn-sm" type="button" data-action="logout">Sign out</button>
     </div>
-    <div style="display:flex;gap:10px;">
-      <a href="index.html" class="btn btn-outline">Public Demo</a>
-      <button class="btn btn-outline" onclick="logout()">Logout</button>
-    </div>
-  </nav>
+  </header>
 
-  <div class="portal-body">
-    <div class="portal-grid">
-      <div class="card">
-        <div class="card-title">// Pending Land Verification</div>
-        <p style="font-size:13px;color:var(--text2);margin-bottom:12px;">Review uploaded documents against map-drawn boundaries. Verify area matches offline.</p>
-        <div id="pending-land">Loading...</div>
-      </div>
-      <div class="card">
-        <div class="card-title">// Pending KYC</div>
-        <div id="pending-kyc">Loading...</div>
-      </div>
-    </div>
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// All Users</div>
-      <div id="all-users">Loading...</div>
-    </div>
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// Lease Inquiries (Company ↔ Landowner)</div>
-      <div id="all-inquiries">Loading...</div>
-    </div>
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// Lease Contracts</div>
-      <div id="all-contracts">Loading...</div>
-    </div>
-    <div class="card" style="margin-top:20px;">
-      <div class="card-title">// Credit Verification &amp; Issuance (Verra / Gold Standard)</div>
-      <p style="font-size:13px;color:var(--text2);margin-bottom:12px;">
-        Assign a third-party VVB, record verified tCO₂e, then issue with a registry serial
-        (paste the real Verra/Gold Standard ID when available; otherwise a CarbonChain tracking serial is generated).
-      </p>
-      <div id="pending-issuance">Loading...</div>
+  <div class="portal-tabs" role="navigation" aria-label="Admin sections">
+    <div class="portal-tabs-inner" role="tablist">
+      <button class="portal-tab" role="tab" data-tab="overview">Overview</button>
+      <button class="portal-tab" role="tab" data-tab="verification">Land &amp; KYC</button>
+      <button class="portal-tab" role="tab" data-tab="issuance">Issuance</button>
+      <button class="portal-tab" role="tab" data-tab="leases">Leases</button>
+      <button class="portal-tab" role="tab" data-tab="retirements">Retirements</button>
+      <button class="portal-tab" role="tab" data-tab="users">Users</button>
     </div>
   </div>
 
+  <main class="portal-body">
+    <section class="tab-panel" data-panel="overview" role="tabpanel">
+      <div class="page-head">
+        <h1>Operations overview</h1>
+        <p>Work queues waiting on an admin decision, and platform totals.</p>
+      </div>
+      <div class="kpis" id="admin-kpis">
+        <div class="kpi"><div class="kpi-label">Loading…</div><div class="kpi-value">—</div></div>
+      </div>
+      <div class="callout callout-info">
+        Land and KYC checks happen offline against the uploaded documents. Issuance records a third-party
+        VVB's findings; this platform does not call a live Verra or Gold Standard API.
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="verification" role="tabpanel" hidden>
+      <div class="split">
+        <div class="card">
+          <div class="card-title">Pending land verification</div>
+          <p class="section-lead">Compare the uploaded document with the map-drawn boundary. Areas that differ by more than 15% are flagged.</p>
+          <div id="pending-land"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Pending KYC</div>
+          <p class="section-lead">Confirm identity offline, then record the outcome here.</p>
+          <div id="pending-kyc"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="issuance" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Credit verification &amp; issuance</div>
+        <p class="section-lead">
+          Assign a third-party VVB, record verified tCO₂e, then issue with a registry serial. Paste the real
+          Verra or Gold Standard ID when you have it; otherwise a CarbonChain tracking serial is generated.
+          Issuing mints CCT on-chain and can't be undone.
+        </p>
+        <div id="pending-issuance"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="leases" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Lease contracts</div>
+        <div id="all-contracts"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Lease inquiries</div>
+        <div id="all-inquiries"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="retirements" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Credit retirement log</div>
+        <p class="section-lead">Every retirement on the platform. Retired credits are burned on-chain and can't be resold or re-issued.</p>
+        <div id="all-retirements"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="users" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-title">Users</div>
+        <div class="toolbar">
+          <input class="form-input" id="user-search" type="search" placeholder="Search name, email or organisation" aria-label="Search users">
+          <select class="form-select" id="user-role" aria-label="Filter by role">
+            <option value="">All roles</option>
+            <option value="admin">Admin</option>
+            <option value="landowner">Landowner</option>
+            <option value="company">Company</option>
+          </select>
+          <span class="count" id="user-count"></span>
+        </div>
+        <div id="all-users"></div>
+      </div>
+    </section>
+  </main>
+
   <script src="js/config.js"></script>
   <script src="js/auth.js"></script>
+  <script src="js/ui.js"></script>
   <script src="js/admin.js"></script>
 </body>
 </html>

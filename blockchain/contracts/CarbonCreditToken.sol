@@ -29,4 +29,13 @@ contract CarbonCreditToken is ERC20, Ownable {
         _burn(msg.sender, amount);
         emit CreditRetired(msg.sender, amount);
     }
+
+    /// @notice Burn credits the owner holds in custody on behalf of a beneficiary.
+    /// @dev Mirrors CarbonRegistry.recordTrade/recordLeaseMilestone: the owner
+    ///      signs, but the real actor is passed in so the audit event names them.
+    function retireFor(address beneficiary, uint256 amount) external onlyOwner {
+        require(beneficiary != address(0), "beneficiary is zero address");
+        _burn(msg.sender, amount);
+        emit CreditRetired(beneficiary, amount);
+    }
 }

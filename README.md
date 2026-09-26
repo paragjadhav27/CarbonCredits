@@ -28,46 +28,55 @@ If you need the dependencies individually:
 pip install fastapi uvicorn sqlalchemy requests python-multipart
 ```
 
-## Quick start
+## Quick start (Docker, one command)
+
+```bash
+docker compose up --build
+```
+
+Then open http://localhost:8000. This starts a local Hardhat chain, deploys the
+contracts, seeds demo data and serves the whole site from the backend. Use
+`APP_PORT=8010 docker compose up --build` if port 8000 is taken. The Hardhat
+chain keeps its state in memory, so it resets when the `chain` container restarts.
+
+## Quick start (local)
 
 For the complete local startup sequence, including Hardhat deployment, use
-[start.md](start.md).
-
-For a full role-by-role demonstration, use
+[start.md](start.md). For a role-by-role demonstration, use
 [explanation.md](explanation.md).
 
-The older [explaination.md](explaination.md) file is kept as a compatibility alias.
-
-## Backend
 Start the backend from the repository root:
 
 ```bash
-python backend/main.py
+python backend/main.py            # or: PORT=8001 python backend/main.py
 ```
 
-This will seed the database if needed and start the API server on:
+The backend serves both the API and the frontend from one origin:
 
-- http://localhost:8000
-- API docs: http://localhost:8000/docs
+- App: http://127.0.0.1:8000/
+- Sign in: http://127.0.0.1:8000/login.html
+- API docs: http://127.0.0.1:8000/docs
 
-The backend exposes OpenAPI documentation at `http://127.0.0.1:8000/docs`.
+Serving the pages from the backend is what makes the session cookies, CSRF check
+and Content-Security-Policy work without extra configuration. A separate static
+server (`python -m http.server 5500` in `frontend/`) still works in development:
+the pages then call the API on port 8000.
 
-## Frontend
-The frontend files live in `frontend/`.
+Do not open the HTML files with `file://`.
 
-Use a static file server:
+## Security model
 
-```bash
-cd frontend
-python -m http.server 5500
-```
+| Area | How it works |
+|------|--------------|
+| Sessions | Access and refresh tokens live in `httpOnly`, `SameSite=Strict` cookies (`Secure` in production). Page scripts never see them. API clients can still use `Authorization: Bearer` |
+| CSRF | Cookie-authenticated writes must send `X-Requested-With: CarbonChain`; cross-site requests can't add it without a CORS preflight, which only trusted origins pass |
+| XSS | All server data is rendered through an escaping template; a strict CSP (`script-src 'self'` + cdnjs) blocks inline scripts and handlers |
+| Sign-in | 5 failed attempts per IP + email in 15 minutes returns 429. Passwords need 8+ characters |
+| Roles | Minting, project changes and NDVI refresh require admin; recording trades requires company or admin |
+| Calculator AI | Claude is called server-side only when `ANTHROPIC_API_KEY` is set, capped at 10 calls per IP per hour; otherwise a rule-based plan is returned |
 
-Then open:
-
-- http://127.0.0.1:5500/index.html
-
-Do not open the HTML files with `file://`; the frontend expects an HTTP
-origin and the backend API.
+For production set `CARBONCHAIN_ENV=production`, a strong `CARBONCHAIN_SECRET`,
+`ALLOWED_ORIGINS`, and serve behind HTTPS (see `backend/.env.example`).
 
 ## Health checks
 

@@ -1,8 +1,10 @@
 from datetime import datetime
+from pathlib import Path
 
 
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 
 from sqlalchemy.orm import Session
 
@@ -20,13 +22,28 @@ from models.lease_inquiry import LeaseInquiry
 
 from models.user import User
 
-from schemas.auth import LeaseInquiryCreate, ContractSign, PaymentRecord, MessageCreate
+from schemas.auth import (
+    LeaseInquiryCreate,
+    ContractSign,
+    PaymentRecord,
+    MessageCreate,
+    RetirementCreate,
+    WalletUpdate,
+)
 from services.auth import require_roles
 from models.lease_contract import LeaseContract
 from models.inquiry_message import InquiryMessage
 from services.contract_service import contract_to_dict, generate_contract_pdf
 from services import blockchain
 from services.issuance_service import issuance_summary, latest_issuance_for_listing
+from models.credit_retirement import CreditRetirement
+from services.retirement_service import (
+    generate_certificate_id,
+    generate_retirement_certificate,
+    retirable_for_company,
+    retirement_to_dict,
+    validate_retirement,
+)
 
 
 
@@ -552,3 +569,168 @@ def send_message_company(
     db.commit()
     db.refresh(msg)
     return {"message": "Message sent", "id": msg.id}
+
+
+# ── Carbon credit retirement ──────────────────────────────────────────────
+# Retiring credits permanently removes them from circulation so they cannot be
+# resold. Entitlement comes from a PAID lease contract on a listing whose
+# CreditIssuance is ISSUED; see services/retirement_service.py.
+
+
+@router.get("/retirable")
+def list_retirable_credits(
+    user: User = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    """Listings this company may retire credits against, with remaining headroom."""
+    entries = retirable_for_company(db, user.id)
+    return {
+        "count": len(entries),
+        "retirable": entries,
+        "total_remaining_tco2e": round(
+            sum(e["remaining_tco2e"] for e in entries), 4
+        ),
+    }
+
+
+@router.post("/retirements", status_code=201)
+def retire_credits(
+    body: RetirementCreate,
+    user: User = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    """Permanently retire issued credits and burn the matching CCT on-chain."""
+    try:
+        entry = validate_retirement(db, user.id, body.listing_id, body.amount_tco2e)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    beneficiary_address = user.wallet_address or blockchain.get_issuer_address()
+    rec = CreditRetirement(
+        issuance_id=entry["issuance_id"],
+        listing_id=entry["listing_id"],
+        contract_id=entry["contract_id"],
+        company_user_id=user.id,
+        registry_serial_number=entry["registry_serial_number"],
+        amount_tco2e=body.amount_tco2e,
+        beneficiary_name=body.beneficiary_name.strip(),
+        reason=body.reason,
+        beneficiary_address=beneficiary_address,
+        status="PENDING",
+    )
+    db.add(rec)
+    db.flush()
+    rec.certificate_id = generate_certificate_id(rec)
+
+    # 1 CCT base unit == 1 tCO2e, matching the mint path in main.py.
+    burn_units = int(round(body.amount_tco2e))
+    if burn_units <= 0:
+        db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="amount_tco2e must round to at least 1 tCO2e",
+        )
+    try:
+        chain_result = blockchain.retire_for(beneficiary_address, burn_units)
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    rec.tx_hash = chain_result["tx_hash"]
+    rec.block_number = chain_result["block_number"]
+    rec.status = "RETIRED"
+    rec.retired_at = datetime.utcnow()
+    generate_retirement_certificate(db, rec)
+    db.commit()
+    db.refresh(rec)
+
+    result = retirement_to_dict(rec, db)
+    result["message"] = (
+        f"Retired {body.amount_tco2e} tCO2e for {rec.beneficiary_name}"
+    )
+    return result
+
+
+@router.get("/retirements")
+def list_my_retirements(
+    user: User = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    records = (
+        db.query(CreditRetirement)
+        .filter(CreditRetirement.company_user_id == user.id)
+        .order_by(CreditRetirement.created_at.desc())
+        .all()
+    )
+    return {
+        "count": len(records),
+        "retirements": [retirement_to_dict(r, db) for r in records],
+        "total_retired_tco2e": round(
+            sum(r.amount_tco2e or 0 for r in records if r.status != "FAILED"), 4
+        ),
+    }
+
+
+@router.get("/retirements/{retirement_id}/certificate")
+def download_retirement_certificate(
+    retirement_id: int,
+    user: User = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    rec = (
+        db.query(CreditRetirement)
+        .filter(
+            CreditRetirement.id == retirement_id,
+            CreditRetirement.company_user_id == user.id,
+        )
+        .first()
+    )
+    if not rec:
+        raise HTTPException(status_code=404, detail="Retirement not found")
+    if rec.status != "RETIRED":
+        raise HTTPException(
+            status_code=400, detail="Certificate available once the retirement is confirmed"
+        )
+    if not rec.pdf_path:
+        generate_retirement_certificate(db, rec)
+        db.commit()
+    path = Path(rec.pdf_path) if rec.pdf_path else None
+    if not path or not path.exists():
+        raise HTTPException(status_code=404, detail="Certificate PDF not found")
+    return FileResponse(
+        path,
+        filename=f"retirement_certificate_{rec.id}.pdf",
+        media_type="application/pdf",
+    )
+
+
+@router.get("/wallet")
+def get_wallet(user: User = Depends(require_company)):
+    """Return the wallet this company's retirements are attributed to."""
+    return {
+        "wallet_address": user.wallet_address,
+        "issuer_fallback": blockchain.get_issuer_address(),
+        "using_fallback": not user.wallet_address,
+    }
+
+
+@router.patch("/wallet")
+def set_wallet(
+    body: WalletUpdate,
+    user: User = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    """
+    Record the company's wallet address.
+
+    Credits stay in issuer custody - this address never holds or signs anything.
+    It is the beneficiary named in the on-chain CreditRetired event, so without
+    it retirements are attributed to the platform issuer instead.
+    """
+    try:
+        address = blockchain.validate_wallet_address(body.wallet_address)
+    except blockchain.ChainConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    user.wallet_address = address
+    db.commit()
+    return {"message": "Wallet address saved", "wallet_address": address}

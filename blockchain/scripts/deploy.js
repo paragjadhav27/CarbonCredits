@@ -2,10 +2,10 @@ const fs = require("fs");
 const path = require("path");
 const { ethers } = require("hardhat");
 
-const contractsOutputDir = path.resolve(
-  __dirname,
-  "../../backend/services/contracts"
-);
+// CONTRACTS_OUTPUT_DIR lets Docker write the exports to a volume the backend mounts.
+const contractsOutputDir = process.env.CONTRACTS_OUTPUT_DIR
+  ? path.resolve(process.env.CONTRACTS_OUTPUT_DIR)
+  : path.resolve(__dirname, "../../backend/services/contracts");
 
 function artifactExport(contractName) {
   const artifactPath = path.resolve(

@@ -45,6 +45,11 @@ def _validate_wallet_address(address: str, field_name: str = "wallet address") -
     return checksum_address
 
 
+def validate_wallet_address(address: str) -> str:
+    """Public wrapper: return a checksum address or raise ChainConfigurationError."""
+    return _validate_wallet_address(address)
+
+
 def _load_json(filename: str) -> dict[str, Any]:
     path = CONTRACTS_DIR / filename
     try:
@@ -128,7 +133,7 @@ def get_issuer_address() -> str:
 def _send_transaction(w3: Web3, transaction: dict[str, Any], account: Any) -> dict[str, Any]:
     try:
         signed = account.sign_transaction(transaction)
-        tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+        tx_hash = w3.eth.send_raw_transaction(signed.rawTransaction)
         receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
     except (Web3Exception, ValueError) as exc:
         raise ChainUnavailableError(f"Blockchain transaction failed: {exc}") from exc
@@ -210,6 +215,37 @@ def retire_credits(from_private_key: str, amount: int) -> dict[str, Any]:
     return _submit_contract_call(w3, token.functions.retire(amount), account)
 
 
+def retire_for(beneficiary_address: str, amount: int) -> dict[str, Any]:
+    """Burn issuer-custodied CCT and attribute the retirement to a beneficiary."""
+    beneficiary = _validate_wallet_address(beneficiary_address, "beneficiary address")
+    w3 = _build_web3()
+    _require_connection(w3)
+    account, _ = _issuer(w3)
+    token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
+    try:
+        if amount <= 0:
+            raise ValueError("amount must be positive")
+    except (TypeError, ValueError) as exc:
+        raise ChainConfigurationError(f"Invalid retire parameters: {exc}") from exc
+    return _submit_contract_call(
+        w3,
+        token.functions.retireFor(beneficiary, amount),
+        account,
+    )
+
+
+def get_token_balance(address: str) -> int:
+    """Return the CCT balance held by ``address`` in token base units."""
+    holder = _validate_wallet_address(address, "holder address")
+    w3 = _build_web3()
+    _require_connection(w3)
+    token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
+    try:
+        return int(token.functions.balanceOf(holder).call())
+    except (Web3Exception, ValueError) as exc:
+        raise ChainUnavailableError(f"Unable to read CCT balance: {exc}") from exc
+
+
 def record_trade(
     trader_address: str,
     trade_type: str,
@@ -283,7 +319,7 @@ def get_recent_lease_milestone_events(
     _require_connection(w3)
     registry = _contract(w3, "CarbonRegistry.json", "CarbonRegistry")
     try:
-        events = registry.events.LeaseMilestone.get_logs(from_block=0)
+        events = registry.events.LeaseMilestone.get_logs(fromBlock=0)
     except (Web3Exception, ValueError) as exc:
         raise ChainUnavailableError(
             f"Unable to read lease milestone events: {exc}"
@@ -325,7 +361,7 @@ def get_recent_mint_events(limit: int = 10) -> list[dict[str, Any]]:
     _require_connection(w3)
     token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
     try:
-        events = token.events.CreditMinted.get_logs(from_block=0)
+        events = token.events.CreditMinted.get_logs(fromBlock=0)
     except (Web3Exception, ValueError) as exc:
         raise ChainUnavailableError(f"Unable to read mint events: {exc}") from exc
     results = []
@@ -355,7 +391,7 @@ def get_recent_trade_events(limit: int = 10) -> list[dict[str, Any]]:
     _require_connection(w3)
     registry = _contract(w3, "CarbonRegistry.json", "CarbonRegistry")
     try:
-        events = registry.events.TradeRecorded.get_logs(from_block=0)
+        events = registry.events.TradeRecorded.get_logs(fromBlock=0)
     except (Web3Exception, ValueError) as exc:
         raise ChainUnavailableError(f"Unable to read trade events: {exc}") from exc
     results = []
@@ -372,6 +408,58 @@ def get_recent_trade_events(limit: int = 10) -> list[dict[str, Any]]:
                 "trade_type": args["tradeType"],
                 "amount": args["amount"],
                 "price_wei": args["priceWei"],
+                "timestamp": _event_timestamp(w3, block_number),
+            }
+        )
+    return results
+
+
+def get_token_supply() -> dict[str, int]:
+    """Return circulating, retired and originally-minted CCT totals.
+
+    ``retire``/``retireFor`` burn the units, so ``totalSupply`` is already net
+    of retirements — the retired figure is summed from the CreditRetired logs.
+    """
+    w3 = _build_web3()
+    _require_connection(w3)
+    token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
+    try:
+        circulating = int(token.functions.totalSupply().call())
+        retired = sum(
+            int(event["args"]["amount"])
+            for event in token.events.CreditRetired.get_logs(fromBlock=0)
+        )
+    except (Web3Exception, ValueError) as exc:
+        raise ChainUnavailableError(f"Unable to read token supply: {exc}") from exc
+    return {
+        "circulating": circulating,
+        "retired": retired,
+        "total_minted": circulating + retired,
+    }
+
+
+def get_recent_retire_events(limit: int = 10) -> list[dict[str, Any]]:
+    """Return the newest CCT retirement events from the deployed token contract."""
+    if limit <= 0:
+        return []
+    w3 = _build_web3()
+    _require_connection(w3)
+    token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
+    try:
+        events = token.events.CreditRetired.get_logs(fromBlock=0)
+    except (Web3Exception, ValueError) as exc:
+        raise ChainUnavailableError(f"Unable to read retirement events: {exc}") from exc
+    results = []
+    for event in events[-max(limit, 0):][::-1]:
+        args = event["args"]
+        block_number = event["blockNumber"]
+        results.append(
+            {
+                "event_type": "CreditRetired",
+                "block_number": block_number,
+                "tx_hash": event["transactionHash"].hex(),
+                "by": args["by"],
+                "amount": args["amount"],
                 "timestamp": _event_timestamp(w3, block_number),
             }
         )
