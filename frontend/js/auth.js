@@ -82,7 +82,29 @@ function requireRole(role, redirect = 'login.html') {
     return null;
   }
   // The cached profile only routes the page; every API call re-checks the session.
+  verifySessionRole(role);
   return user;
+}
+
+/**
+ * The cached profile is per origin but the session cookie is per host, so the
+ * two can disagree (e.g. signed in as another user on a different port). Ask the
+ * backend who the session really belongs to and move to that user's portal.
+ */
+async function verifySessionRole(role) {
+  let res;
+  try {
+    res = await apiFetch('/auth/me');
+  } catch {
+    return; // unreachable backend or expired session is handled elsewhere
+  }
+  if (!res.ok) return;
+  const me = await res.json().catch(() => null);
+  if (!me?.role) return;
+  saveUser({
+    role: me.role, full_name: me.full_name, user_id: me.id, email: me.email, organization: me.organization,
+  });
+  if (me.role !== role) window.location.href = portalForRole(me.role);
 }
 
 function portalForRole(role) {
