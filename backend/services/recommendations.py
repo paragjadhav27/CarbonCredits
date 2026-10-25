@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
 # Indicative only: there is no live CCT market price feed.
 CCT_PRICE_INR = float(os.getenv("CCT_INDICATIVE_PRICE_INR", "1240"))
 
