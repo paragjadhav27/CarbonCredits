@@ -27,6 +27,7 @@ from schemas.auth import (
     ContractSign,
     PaymentRecord,
     MessageCreate,
+    RetirementConfirm,
     RetirementCreate,
     WalletUpdate,
 )
@@ -38,6 +39,7 @@ from services import blockchain
 from services.issuance_service import issuance_summary, latest_issuance_for_listing
 from models.credit_retirement import CreditRetirement
 from services.retirement_service import (
+    awaiting_issuance_for_company,
     generate_certificate_id,
     generate_retirement_certificate,
     retirable_for_company,
@@ -582,7 +584,11 @@ def list_retirable_credits(
     user: User = Depends(require_company),
     db: Session = Depends(get_db),
 ):
-    """Listings this company may retire credits against, with remaining headroom."""
+    """Listings this company may retire credits against, with remaining headroom.
+
+    ``awaiting_issuance`` lists paid leases that are not retirable yet because
+    the listing's credits have not been issued.
+    """
     entries = retirable_for_company(db, user.id)
     return {
         "count": len(entries),
@@ -590,6 +596,7 @@ def list_retirable_credits(
         "total_remaining_tco2e": round(
             sum(e["remaining_tco2e"] for e in entries), 4
         ),
+        "awaiting_issuance": awaiting_issuance_for_company(db, user.id),
     }
 
 
@@ -599,13 +606,31 @@ def retire_credits(
     user: User = Depends(require_company),
     db: Session = Depends(get_db),
 ):
-    """Permanently retire issued credits and burn the matching CCT on-chain."""
+    """
+    Permanently retire issued credits and burn the matching CCT on-chain.
+
+    Default (custody_mode ISSUER): the platform burns custodied CCT through
+    retireFor() and the retirement is RETIRED when this call returns.
+
+    self_custody=true (custody_mode WALLET): the CCT is delivered to the
+    company's verified wallet and the record stays PENDING. The response's
+    ``wallet_action`` is the retire() transaction for the wallet to sign; then
+    POST /retirements/{id}/confirm with its hash.
+    """
     try:
         entry = validate_retirement(db, user.id, body.listing_id, body.amount_tco2e)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if body.self_custody and not user.wallet_verified:
+        raise HTTPException(
+            status_code=400,
+            detail="Self-custody retirement needs a wallet verified with MetaMask",
+        )
 
-    beneficiary_address = user.wallet_address or blockchain.get_issuer_address()
+    if body.self_custody:
+        beneficiary_address = user.wallet_address
+    else:
+        beneficiary_address = user.wallet_address or blockchain.get_issuer_address()
     rec = CreditRetirement(
         issuance_id=entry["issuance_id"],
         listing_id=entry["listing_id"],
@@ -616,6 +641,7 @@ def retire_credits(
         beneficiary_name=body.beneficiary_name.strip(),
         reason=body.reason,
         beneficiary_address=beneficiary_address,
+        custody_mode="WALLET" if body.self_custody else "ISSUER",
         status="PENDING",
     )
     db.add(rec)
@@ -630,6 +656,23 @@ def retire_credits(
             status_code=400,
             detail="amount_tco2e must round to at least 1 tCO2e",
         )
+    if body.self_custody:
+        try:
+            blockchain.fund_gas_if_needed(beneficiary_address)
+            delivery = blockchain.transfer_credits(beneficiary_address, burn_units)
+        except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+            db.rollback()
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        rec.delivery_tx_hash = delivery["tx_hash"]
+        rec.delivery_block_number = delivery["block_number"]
+        db.commit()
+        db.refresh(rec)
+        result = _retirement_with_action(rec, db)
+        result["message"] = (
+            f"Delivered {burn_units} CCT to your wallet. Confirm the retirement in MetaMask."
+        )
+        return result
+
     try:
         chain_result = blockchain.retire_for(beneficiary_address, burn_units)
     except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
@@ -651,6 +694,78 @@ def retire_credits(
     return result
 
 
+@router.post("/retirements/{retirement_id}/confirm")
+def confirm_wallet_retirement(
+    retirement_id: int,
+    body: RetirementConfirm,
+    user: User = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    """Verify the wallet's retire() transaction on-chain and finalise the retirement."""
+    rec = (
+        db.query(CreditRetirement)
+        .filter(
+            CreditRetirement.id == retirement_id,
+            CreditRetirement.company_user_id == user.id,
+        )
+        .first()
+    )
+    if not rec:
+        raise HTTPException(status_code=404, detail="Retirement not found")
+    if rec.custody_mode != "WALLET" or rec.status != "PENDING":
+        raise HTTPException(
+            status_code=400, detail="Only pending wallet retirements can be confirmed"
+        )
+    tx_hash = body.tx_hash.lower()
+    reused = (
+        db.query(CreditRetirement)
+        .filter(CreditRetirement.tx_hash == tx_hash, CreditRetirement.id != rec.id)
+        .first()
+    )
+    if reused:
+        raise HTTPException(
+            status_code=400, detail="This transaction already confirmed another retirement"
+        )
+
+    try:
+        chain_result = blockchain.verify_retire_transaction(
+            tx_hash, rec.beneficiary_address, int(round(rec.amount_tco2e))
+        )
+    except blockchain.ChainVerificationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    rec.tx_hash = chain_result["tx_hash"].lower()
+    rec.block_number = chain_result["block_number"]
+    rec.status = "RETIRED"
+    rec.retired_at = datetime.utcnow()
+    generate_retirement_certificate(db, rec)
+    db.commit()
+    db.refresh(rec)
+
+    result = retirement_to_dict(rec, db)
+    result["message"] = f"Retired {rec.amount_tco2e} tCO2e from your wallet"
+    return result
+
+
+def _retirement_with_action(rec: CreditRetirement, db: Session) -> dict:
+    """retirement_to_dict, plus the retire() call a pending wallet retirement still needs."""
+    result = retirement_to_dict(rec, db)
+    if rec.custody_mode == "WALLET" and rec.status == "PENDING":
+        units = int(round(rec.amount_tco2e))
+        try:
+            result["wallet_action"] = {
+                "from": rec.beneficiary_address,
+                "to": blockchain.get_token_address(),
+                "data": blockchain.build_retire_calldata(units),
+                "amount_cct": units,
+            }
+        except blockchain.ChainConfigurationError:
+            result["wallet_action"] = None
+    return result
+
+
 @router.get("/retirements")
 def list_my_retirements(
     user: User = Depends(require_company),
@@ -664,7 +779,7 @@ def list_my_retirements(
     )
     return {
         "count": len(records),
-        "retirements": [retirement_to_dict(r, db) for r in records],
+        "retirements": [_retirement_with_action(r, db) for r in records],
         "total_retired_tco2e": round(
             sum(r.amount_tco2e or 0 for r in records if r.status != "FAILED"), 4
         ),

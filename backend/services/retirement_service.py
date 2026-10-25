@@ -118,6 +118,51 @@ def retirable_for_company(db: Session, company_user_id: int) -> list[dict[str, A
     return results
 
 
+def awaiting_issuance_for_company(db: Session, company_user_id: int) -> list[dict[str, Any]]:
+    """
+    Paid leases whose listing has no ISSUED credits yet.
+
+    These are not retirable, but the company should see why: the landowner
+    still has to submit the listing for issuance, or the admin has to issue it.
+    ``issuance_status`` is the latest issuance record's status, or None when the
+    listing was never submitted.
+    """
+    contracts = (
+        db.query(LeaseContract)
+        .filter(
+            LeaseContract.company_user_id == company_user_id,
+            LeaseContract.payment_status == ENTITLING_PAYMENT_STATUS,
+        )
+        .all()
+    )
+    results: list[dict[str, Any]] = []
+    seen_listings: set[int] = set()
+    for contract in contracts:
+        if contract.listing_id in seen_listings:
+            continue
+        seen_listings.add(contract.listing_id)
+        issuances = db.query(CreditIssuance).filter(
+            CreditIssuance.listing_id == contract.listing_id
+        )
+        if issuances.filter(CreditIssuance.status == "ISSUED").first():
+            continue
+        latest = issuances.order_by(CreditIssuance.id.desc()).first()
+        listing = (
+            db.query(LandListing)
+            .filter(LandListing.id == contract.listing_id)
+            .first()
+        )
+        results.append(
+            {
+                "listing_id": contract.listing_id,
+                "listing_title": listing.title if listing else None,
+                "contract_id": contract.id,
+                "issuance_status": latest.status if latest else None,
+            }
+        )
+    return results
+
+
 def validate_retirement(
     db: Session,
     company_user_id: int,
@@ -164,6 +209,8 @@ def retirement_to_dict(rec: CreditRetirement, db: Session) -> dict[str, Any]:
         "amount_tco2e": rec.amount_tco2e,
         "beneficiary_name": rec.beneficiary_name,
         "beneficiary_address": rec.beneficiary_address,
+        "custody_mode": rec.custody_mode or "ISSUER",
+        "delivery_tx_hash": rec.delivery_tx_hash,
         "reason": rec.reason,
         "status": rec.status,
         "tx_hash": rec.tx_hash,

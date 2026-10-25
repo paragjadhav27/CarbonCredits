@@ -10,9 +10,10 @@ class CreditRetirement(Base):
     A permanent retirement of issued carbon credits claimed by a company.
 
     Retirement is what makes a credit an offset: the units are taken out of
-    circulation and cannot be resold. Here that means burning issuer-custodied
-    CCT through CarbonCreditToken.retireFor(), which names the beneficiary in
-    the on-chain CreditRetired event even though the issuer signs the burn.
+    circulation and cannot be resold. Here that means burning CCT, either
+    issuer-custodied through CarbonCreditToken.retireFor() (custody_mode
+    ISSUER), or from the company's own wallet through retire() (custody_mode
+    WALLET). Both name the beneficiary in the on-chain CreditRetired event.
 
     SCOPE NOTE: like CreditIssuance, this is a CarbonChain tracking record. A
     real Verra / Gold Standard retirement happens in that registry's own
@@ -38,6 +39,14 @@ class CreditRetirement(Base):
 
     # PENDING -> RETIRED, or FAILED when the burn could not be confirmed
     status = Column(String, default="PENDING")
+
+    # ISSUER: the platform burns custodied CCT via retireFor().
+    # WALLET: CCT is delivered to the company's verified wallet, which burns it
+    # by signing retire() itself (e.g. in MetaMask); the backend then verifies
+    # that transaction before marking the retirement RETIRED.
+    custody_mode = Column(String, default="ISSUER")
+    delivery_tx_hash = Column(String, nullable=True)
+    delivery_block_number = Column(Integer, nullable=True)
 
     beneficiary_address = Column(String, nullable=True)
     tx_hash = Column(String, nullable=True)

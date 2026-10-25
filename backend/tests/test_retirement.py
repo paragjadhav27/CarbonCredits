@@ -8,6 +8,7 @@ from models.land_listing import LandListing
 from models.lease_contract import LeaseContract
 from services import blockchain
 from services.retirement_service import (
+    awaiting_issuance_for_company,
     retirable_for_company,
     retired_total_for_listing,
     validate_retirement,
@@ -96,6 +97,28 @@ def test_lease_without_issued_credits_is_not_retirable(db_session, users):
     _entitled_company(db_session, users, status="VERIFIED")
 
     assert retirable_for_company(db_session, users["company"].id) == []
+
+
+def test_paid_lease_without_issued_credits_is_awaiting_issuance(db_session, users):
+    listing, _, _ = _entitled_company(db_session, users, status="VERIFIED")
+
+    awaiting = awaiting_issuance_for_company(db_session, users["company"].id)
+
+    assert len(awaiting) == 1
+    assert awaiting[0]["listing_id"] == listing.id
+    assert awaiting[0]["issuance_status"] == "VERIFIED"
+
+
+def test_issued_lease_is_not_awaiting_issuance(db_session, users):
+    _entitled_company(db_session, users)
+
+    assert awaiting_issuance_for_company(db_session, users["company"].id) == []
+
+
+def test_unpaid_lease_is_not_awaiting_issuance(db_session, users):
+    _entitled_company(db_session, users, status="VERIFIED", payment_status="UNPAID")
+
+    assert awaiting_issuance_for_company(db_session, users["company"].id) == []
 
 
 def test_remaining_pool_shrinks_as_credits_are_retired(db_session, users):
@@ -359,3 +382,202 @@ def test_wallet_address_must_be_a_valid_address(client, auth_headers):
         json={"wallet_address": "0xnot-an-address"},
     )
     assert bad.status_code == 422
+
+
+# ── self-custody (MetaMask) retirement ────────────────────────────────────
+
+COMPANY_WALLET = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+RETIRE_TX = "0x" + "ab" * 32
+
+
+def _verify_company_wallet(db, users, address=COMPANY_WALLET):
+    users["company"].wallet_address = address
+    users["company"].wallet_verified_at = datetime.utcnow()
+    db.commit()
+
+
+def _stub_wallet_chain(monkeypatch, verify=None):
+    calls = {"transfer": [], "verify": []}
+
+    def transfer(to, amount):
+        calls["transfer"].append((to, amount))
+        return {"tx_hash": "0xdelivery", "block_number": 5}
+
+    def default_verify(tx_hash, by, amount):
+        calls["verify"].append((tx_hash, by, amount))
+        return {"tx_hash": tx_hash, "block_number": 6}
+
+    monkeypatch.setattr(blockchain, "get_issuer_address", lambda: ISSUER)
+    monkeypatch.setattr(blockchain, "fund_gas_if_needed", lambda address: None)
+    monkeypatch.setattr(blockchain, "transfer_credits", transfer)
+    monkeypatch.setattr(blockchain, "verify_retire_transaction", verify or default_verify)
+    return calls
+
+
+def _self_custody_retire(client, auth_headers, listing_id, amount=25):
+    return client.post(
+        "/api/company/retirements",
+        headers=auth_headers("company"),
+        json={
+            "listing_id": listing_id,
+            "amount_tco2e": amount,
+            "beneficiary_name": "Tata Steel Ltd",
+            "self_custody": True,
+        },
+    )
+
+
+def test_self_custody_delivers_then_confirms_wallet_burn(
+    client, auth_headers, db_session, users, monkeypatch
+):
+    listing, _, _ = _entitled_company(db_session, users)
+    _verify_company_wallet(db_session, users)
+    calls = _stub_wallet_chain(monkeypatch)
+
+    pending = _self_custody_retire(client, auth_headers, listing.id)
+
+    assert pending.status_code == 201
+    body = pending.json()
+    assert body["status"] == "PENDING"
+    assert body["custody_mode"] == "WALLET"
+    assert body["delivery_tx_hash"] == "0xdelivery"
+    assert calls["transfer"] == [(COMPANY_WALLET, 25)]
+    action = body["wallet_action"]
+    assert action["from"] == COMPANY_WALLET
+    assert action["amount_cct"] == 25
+    # retire(uint256) selector followed by the 32-byte amount
+    assert action["data"] == "0x3790cf57" + f"{25:064x}"
+    # The pending record already reserves headroom against double claims.
+    remaining = client.get("/api/company/retirable", headers=auth_headers("company"))
+    assert remaining.json()["retirable"][0]["remaining_tco2e"] == 475.0
+
+    confirmed = client.post(
+        f"/api/company/retirements/{body['id']}/confirm",
+        headers=auth_headers("company"),
+        json={"tx_hash": RETIRE_TX},
+    )
+
+    assert confirmed.status_code == 200
+    assert confirmed.json()["status"] == "RETIRED"
+    assert confirmed.json()["tx_hash"] == RETIRE_TX
+    assert calls["verify"] == [(RETIRE_TX, COMPANY_WALLET, 25)]
+
+
+def test_self_custody_requires_a_verified_wallet(
+    client, auth_headers, db_session, users, monkeypatch
+):
+    listing, _, _ = _entitled_company(db_session, users)
+    users["company"].wallet_address = COMPANY_WALLET  # typed in, never verified
+    db_session.commit()
+    calls = _stub_wallet_chain(monkeypatch)
+
+    response = _self_custody_retire(client, auth_headers, listing.id)
+
+    assert response.status_code == 400
+    assert calls["transfer"] == []
+    assert db_session.query(CreditRetirement).count() == 0
+
+
+def test_failed_delivery_rolls_back_the_pending_retirement(
+    client, auth_headers, db_session, users, monkeypatch
+):
+    listing, _, _ = _entitled_company(db_session, users)
+    _verify_company_wallet(db_session, users)
+    _stub_wallet_chain(monkeypatch)
+
+    def chain_down(to, amount):
+        raise blockchain.ChainUnavailableError("node offline")
+
+    monkeypatch.setattr(blockchain, "transfer_credits", chain_down)
+
+    response = _self_custody_retire(client, auth_headers, listing.id)
+
+    assert response.status_code == 502
+    assert db_session.query(CreditRetirement).count() == 0
+
+
+def test_unverified_burn_keeps_the_retirement_pending(
+    client, auth_headers, db_session, users, monkeypatch
+):
+    listing, _, _ = _entitled_company(db_session, users)
+    _verify_company_wallet(db_session, users)
+
+    def reject(tx_hash, by, amount):
+        raise blockchain.ChainVerificationError("Transaction did not retire 25 CCT")
+
+    _stub_wallet_chain(monkeypatch, verify=reject)
+    rec_id = _self_custody_retire(client, auth_headers, listing.id).json()["id"]
+
+    response = client.post(
+        f"/api/company/retirements/{rec_id}/confirm",
+        headers=auth_headers("company"),
+        json={"tx_hash": RETIRE_TX},
+    )
+
+    assert response.status_code == 400
+    rec = db_session.query(CreditRetirement).get(rec_id)
+    db_session.refresh(rec)
+    assert rec.status == "PENDING"
+    assert rec.tx_hash is None
+
+
+def test_one_burn_cannot_confirm_two_retirements(
+    client, auth_headers, db_session, users, monkeypatch
+):
+    listing, _, _ = _entitled_company(db_session, users)
+    _verify_company_wallet(db_session, users)
+    _stub_wallet_chain(monkeypatch)
+    first = _self_custody_retire(client, auth_headers, listing.id).json()["id"]
+    second = _self_custody_retire(client, auth_headers, listing.id).json()["id"]
+
+    ok = client.post(
+        f"/api/company/retirements/{first}/confirm",
+        headers=auth_headers("company"),
+        json={"tx_hash": RETIRE_TX},
+    )
+    reused = client.post(
+        f"/api/company/retirements/{second}/confirm",
+        headers=auth_headers("company"),
+        json={"tx_hash": RETIRE_TX},
+    )
+
+    assert ok.status_code == 200
+    assert reused.status_code == 400
+
+
+def test_custodial_retirement_cannot_be_wallet_confirmed(
+    client, auth_headers, db_session, users, monkeypatch
+):
+    listing, _, _ = _entitled_company(db_session, users)
+    _stub_chain(monkeypatch)
+    _stub_wallet_chain(monkeypatch)
+    rec_id = client.post(
+        "/api/company/retirements",
+        headers=auth_headers("company"),
+        json={"listing_id": listing.id, "amount_tco2e": 10, "beneficiary_name": "Tata Steel"},
+    ).json()["id"]
+
+    response = client.post(
+        f"/api/company/retirements/{rec_id}/confirm",
+        headers=auth_headers("company"),
+        json={"tx_hash": RETIRE_TX},
+    )
+
+    assert response.status_code == 400
+
+
+def test_only_the_owning_company_can_confirm(
+    client, auth_headers, db_session, users, monkeypatch
+):
+    listing, _, _ = _entitled_company(db_session, users)
+    _verify_company_wallet(db_session, users)
+    _stub_wallet_chain(monkeypatch)
+    rec_id = _self_custody_retire(client, auth_headers, listing.id).json()["id"]
+
+    for role in ("landowner", "admin"):
+        response = client.post(
+            f"/api/company/retirements/{rec_id}/confirm",
+            headers=auth_headers(role),
+            json={"tx_hash": RETIRE_TX},
+        )
+        assert response.status_code == 403

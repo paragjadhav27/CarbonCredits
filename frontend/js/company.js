@@ -265,22 +265,38 @@ window.recordPayment = async (contractId, totalAmount) => {
 };
 
 // ── Wallet ──
-// Retirements are attributed on-chain to this address. Credits stay in issuer
-// custody either way - without it the event names the platform, not the company.
+// A MetaMask-verified wallet receives the CCT and burns it itself (self-custody).
+// Without one, the platform burns custodied CCT and the on-chain event names
+// either a typed-in address or the platform issuer.
 async function loadRetireWallet() {
   const data = await apiJson('/company/wallet');
-  setHTML('retire-wallet', data.using_fallback
-    ? html`Retirements are currently attributed on-chain to the platform issuer ${copyable(data.issuer_fallback, shortHash(data.issuer_fallback))}.
-        Set a company wallet to be named as the beneficiary instead.
-        <div class="btn-row"><button class="btn btn-outline btn-sm" type="button" ${act('setRetireWallet')}>Set company wallet</button></div>`
-    : html`On-chain beneficiary: ${copyable(data.wallet_address)}
-        <div class="btn-row"><button class="btn btn-outline btn-sm" type="button" ${act('setRetireWallet')}>Change wallet</button></div>`);
+  const s = window.walletStatus ? walletStatus() : { balance: null };
+  if (data.wallet_verified) {
+    setHTML('retire-wallet', html`<strong>MetaMask wallet linked</strong> ${copyable(data.wallet_address)}
+        ${s.balance != null ? html` · holds <strong>${fmtNum(s.balance, 0)} CCT</strong>` : ''}<br>
+        Retired credits are delivered to this wallet and you burn them yourself by confirming in MetaMask.
+        <div class="btn-row">
+          <button class="btn btn-outline btn-sm" type="button" ${act('addTokenToWallet')}>Add CCT to MetaMask</button>
+          <button class="btn btn-outline btn-sm" type="button" ${act('unlinkWallet')}>Unlink</button>
+        </div>`);
+    return;
+  }
+  setHTML('retire-wallet', html`${data.using_fallback
+      ? html`Retirements are currently burned by the platform and attributed to the issuer ${copyable(data.issuer_fallback, shortHash(data.issuer_fallback))}.`
+      : html`Retirements are burned by the platform and attributed to ${copyable(data.wallet_address)} (not verified).`}
+      Connect MetaMask to hold your CCT and retire it from your own wallet.
+      <div class="btn-row">
+        <button class="btn btn-green btn-sm" type="button" ${act('connectWallet')}>Connect MetaMask</button>
+        <button class="btn btn-outline btn-sm" type="button" ${act('setRetireWallet')}>Enter address manually</button>
+      </div>`);
 }
+
+document.addEventListener('walletchanged', () => guarded('retire-wallet', loadRetireWallet));
 
 window.setRetireWallet = async () => {
   const values = await openDialog({
     title: 'Company wallet',
-    description: 'Credits stay in issuer custody. This address is only used to name your company as beneficiary in on-chain retirement events.',
+    description: 'A typed-in address is not verified: credits stay in platform custody and this address is only named as beneficiary in on-chain retirement events. Use Connect MetaMask to hold and retire credits yourself.',
     fields: [{ name: 'address', label: 'Wallet address', required: true, placeholder: '0x…', help: '42-character Ethereum address starting with 0x.' }],
     confirmLabel: 'Save wallet',
   });
@@ -297,15 +313,30 @@ window.setRetireWallet = async () => {
 
 // ── Retirement ──
 // Retiring burns the credits on-chain: permanent, and never resold.
+/** Paid leases that cannot be retired yet because their credits are not issued. */
+function awaitingIssuanceList(items) {
+  if (!items.length) return '';
+  const reason = status => status
+    ? `Issuance is ${humanize(status).toLowerCase()}. Credits become retirable once the admin issues them.`
+    : 'The landowner has not submitted this listing for credit issuance yet.';
+  return html`
+    <div class="callout callout-info">
+      <strong>Paid leases waiting for credits</strong>
+      ${items.map(a => html`<div>${a.listing_title || `Listing #${a.listing_id}`}: ${reason(a.issuance_status)}</div>`)}
+    </div>`;
+}
+
 async function loadRetirable() {
   setHTML('my-credits', loadingState());
   const data = await apiJson('/company/retirable');
+  const awaiting = awaitingIssuanceList(data.awaiting_issuance || []);
   if (!data.count) {
-    setHTML('my-credits', emptyState('No credits available to retire',
-      'You need a paid lease contract on a listing whose credits have been issued.'));
+    setHTML('my-credits', html`${emptyState('No credits available to retire',
+      'You need a paid lease contract on a listing whose credits have been issued.')}${awaiting}`);
     return;
   }
   setHTML('my-credits', html`
+    ${awaiting}
     <div class="kpis"><div class="kpi"><div class="kpi-label">Available to retire</div>
       <div class="kpi-value good">${fmtNum(data.total_remaining_tco2e)}</div><div class="kpi-hint">tCO₂e across ${data.count} project(s)</div></div></div>
     <div class="item-list">${data.retirable.map(r => html`
@@ -343,14 +374,18 @@ window.retireCredits = async (listingId, form) => {
   const amount = parseFloat(document.getElementById(`ret-amt-${listingId}`).value);
   const beneficiary = document.getElementById(`ret-ben-${listingId}`).value.trim();
   const reason = document.getElementById(`ret-why-${listingId}`).value.trim();
+  const selfCustody = window.walletStatus ? walletStatus().verified : false;
   const ok = await confirmDialog({
     title: 'Retire credits',
-    description: `Retire ${fmtNum(amount)} tCO₂e on behalf of ${beneficiary}.`,
+    description: selfCustody
+      ? `Retire ${fmtNum(amount)} tCO₂e on behalf of ${beneficiary}. The CCT is sent to your linked wallet, then MetaMask asks you to confirm the burn.`
+      : `Retire ${fmtNum(amount)} tCO₂e on behalf of ${beneficiary}. No MetaMask wallet is linked, so the platform burns these credits for you and MetaMask will not open. To retire from your own wallet, cancel and click Connect MetaMask first.`,
     warning: 'Retired credits are burned on-chain. This is permanent and cannot be undone.',
     confirmLabel: 'Retire permanently',
   });
   if (!ok) return;
-  await withBusy(form.querySelector('button[type=submit]'), 'Retiring on-chain', async () => {
+  const btn = form.querySelector('button[type=submit]');
+  await withBusy(btn, selfCustody ? 'Delivering CCT' : 'Retiring on-chain', async () => {
     try {
       const data = await apiJson('/company/retirements', {
         method: 'POST',
@@ -359,12 +394,45 @@ window.retireCredits = async (listingId, form) => {
           amount_tco2e: amount,
           beneficiary_name: beneficiary,
           reason: reason || undefined,
+          self_custody: selfCustody,
         }),
       });
-      toast(data.message, 'success');
+      if (selfCustody) {
+        guarded('my-retirements', loadMyRetirements);
+        btn.innerHTML = '<span class="spinner" aria-hidden="true"></span>Confirm in MetaMask';
+        await signWalletRetirement(data);
+      } else {
+        toast(data.message, 'success');
+      }
       guarded('my-credits', loadRetirable);
       guarded('my-retirements', loadMyRetirements);
     } catch (e) { toast(e.message, 'error'); }
+  });
+};
+
+/** Burn a delivered retirement from the linked wallet, then have the backend verify it. */
+async function signWalletRetirement(rec) {
+  const txHash = await sendWalletAction(rec.wallet_action);
+  toast('Burn submitted — verifying on-chain', 'info');
+  await waitForWalletReceipt(txHash);
+  const done = await apiJson(`/company/retirements/${rec.id}/confirm`, {
+    method: 'POST',
+    body: JSON.stringify({ tx_hash: txHash }),
+  });
+  toast(done.message, 'success');
+  refreshWallet().catch(() => {});
+  return done;
+}
+
+window.resumeWalletRetirement = async (retirementId, btn) => {
+  await withBusy(btn, 'Confirm in MetaMask', async () => {
+    try {
+      const data = await apiJson('/company/retirements');
+      const rec = data.retirements.find(r => r.id === retirementId);
+      if (!rec?.wallet_action) throw new Error('This retirement no longer needs a wallet signature');
+      await signWalletRetirement(rec);
+    } catch (e) { toast(e.message, 'error'); }
+    guarded('my-retirements', loadMyRetirements);
   });
 };
 
@@ -389,8 +457,11 @@ async function loadMyRetirements() {
           Project: ${r.listing_title || `Listing #${r.listing_id}`}<br>
           Source serial: ${copyable(r.registry_serial_number)}
           ${r.reason ? html`<br>Claim: ${r.reason}` : ''}<br>
+          ${r.custody_mode === 'WALLET' ? html`Burned from your wallet ${copyable(r.beneficiary_address, shortHash(r.beneficiary_address))}<br>` : ''}
           ${r.tx_hash ? html`Tx ${copyable(r.tx_hash, shortHash(r.tx_hash))} · block #${r.block_number}` : html`<span class="muted">Not yet on-chain</span>`}
         </div>
+        ${r.status === 'PENDING' && r.wallet_action ? html`<div class="btn-row"><button class="btn btn-green btn-sm" type="button"
+          ${act('resumeWalletRetirement', r.id)}>Sign burn in MetaMask</button></div>` : ''}
         ${r.has_certificate ? html`<div class="btn-row"><button class="btn btn-outline btn-sm" type="button"
           ${act('downloadAuthed', `/company/retirements/${r.id}/certificate`, `retirement-${r.certificate_id || r.id}.pdf`)}>Download certificate</button></div>` : ''}
       </article>`)}</div>`);
