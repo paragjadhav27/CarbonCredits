@@ -1,4 +1,5 @@
-from datetime import datetime
+import secrets
+from datetime import datetime, timedelta
 
 from typing import Optional
 
@@ -6,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from eth_account import Account
+from eth_account.messages import encode_defunct
 
 from database import get_db
 from models.user import User
@@ -16,7 +19,9 @@ from schemas.auth import (
     UserLogin,
     UserOut,
     UserRegister,
+    WalletVerify,
 )
+from services import blockchain
 from services.auth import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
     REFRESH_COOKIE,
@@ -143,3 +148,101 @@ def logout(
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
     return user
+
+
+# ── Wallet ownership (MetaMask) ───────────────────────────────────────────
+# A user links a wallet by signing a one-time nonce message with it. The
+# backend recovers the signer from the signature, so a linked address is one
+# the user demonstrably controls, not just one they typed in.
+
+WALLET_NONCE_TTL = timedelta(minutes=10)
+
+
+def _wallet_link_message(user: User) -> str:
+    return (
+        "CarbonChain wallet link\n"
+        f"User: {user.email}\n"
+        f"Nonce: {user.wallet_nonce}\n"
+        "Signing proves you control this wallet. It costs no gas."
+    )
+
+
+@router.get("/wallet/nonce")
+def wallet_nonce(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Issue a single-use message for the user's wallet to sign."""
+    user.wallet_nonce = secrets.token_hex(16)
+    user.wallet_nonce_expires_at = datetime.utcnow() + WALLET_NONCE_TTL
+    db.commit()
+    return {
+        "message": _wallet_link_message(user),
+        "expires_at": user.wallet_nonce_expires_at.isoformat() + "Z",
+    }
+
+
+@router.post("/wallet/verify")
+def wallet_verify(
+    body: WalletVerify,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Link the wallet whose signature of the current nonce message is supplied."""
+    if not user.wallet_nonce or not user.wallet_nonce_expires_at:
+        raise HTTPException(status_code=400, detail="Request a new wallet nonce first")
+    if user.wallet_nonce_expires_at < datetime.utcnow():
+        raise HTTPException(status_code=400, detail="Wallet nonce expired. Request a new one.")
+
+    message = _wallet_link_message(user)
+    # Single use: a captured signature can never be replayed.
+    user.wallet_nonce = None
+    user.wallet_nonce_expires_at = None
+    db.commit()
+
+    try:
+        address = blockchain.validate_wallet_address(body.address)
+        signer = Account.recover_message(encode_defunct(text=message), signature=body.signature)
+    except (blockchain.ChainConfigurationError, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid wallet signature") from exc
+    if signer != address:
+        raise HTTPException(status_code=400, detail="Signature was not made by this wallet")
+
+    taken = (
+        db.query(User)
+        .filter(
+            User.id != user.id,
+            User.wallet_address == address,
+            User.wallet_verified_at.isnot(None),
+        )
+        .first()
+    )
+    if taken:
+        raise HTTPException(status_code=409, detail="This wallet is linked to another account")
+
+    user.wallet_address = address
+    user.wallet_verified_at = datetime.utcnow()
+    db.commit()
+    return {"message": "Wallet verified", "wallet_address": address, "wallet_verified": True}
+
+
+@router.delete("/wallet")
+def wallet_unlink(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove the linked wallet. Later on-chain actions fall back to the issuer."""
+    user.wallet_address = None
+    user.wallet_verified_at = None
+    db.commit()
+    return {"message": "Wallet unlinked"}
+
+
+@router.get("/wallet/balance")
+def wallet_balance(user: User = Depends(get_current_user)):
+    """CCT balance held by the user's linked wallet."""
+    if not user.wallet_address:
+        raise HTTPException(status_code=404, detail="No wallet linked")
+    try:
+        balance = blockchain.get_token_balance(user.wallet_address)
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "wallet_address": user.wallet_address,
+        "wallet_verified": user.wallet_verified,
+        "balance_cct": balance,
+    }

@@ -62,6 +62,8 @@ class UserOut(BaseModel):
     full_name: str
     organization: Optional[str]
     phone: Optional[str]
+    wallet_address: Optional[str] = None
+    wallet_verified: bool = False
 
     class Config:
         orm_mode = True        # pydantic v1 spelling (the installed version)
@@ -147,6 +149,9 @@ class RetirementCreate(BaseModel):
     amount_tco2e: float = Field(gt=0)
     beneficiary_name: str = Field(min_length=2, max_length=200)
     reason: Optional[str] = Field(default=None, max_length=2000)
+    # True: deliver the CCT to the company's verified wallet and let the wallet
+    # sign retire() itself. Requires a wallet proven via /api/auth/wallet/verify.
+    self_custody: bool = False
 
     @validator("amount_tco2e")
     def amount_must_be_finite(cls, value: float) -> float:
@@ -158,3 +163,14 @@ class RetirementCreate(BaseModel):
 class WalletUpdate(BaseModel):
     """Company-supplied wallet address used to attribute retirements on-chain."""
     wallet_address: str = Field(regex="^0x[a-fA-F0-9]{40}$")
+
+
+class WalletVerify(BaseModel):
+    """Proof of wallet control: the address and its signature of the issued nonce message."""
+    address: str = Field(regex="^0x[a-fA-F0-9]{40}$")
+    signature: str = Field(regex="^0x[a-fA-F0-9]{130}$")
+
+
+class RetirementConfirm(BaseModel):
+    """Hash of the retire() transaction the company's wallet sent."""
+    tx_hash: str = Field(regex="^0x[a-fA-F0-9]{64}$")

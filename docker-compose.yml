@@ -44,6 +44,8 @@ services:
       CARBONCHAIN_SECRET: ${CARBONCHAIN_SECRET:-}
       SEED_DEMO: ${SEED_DEMO:-1}
       CHAIN_RPC_URL: http://chain:8545
+      # What MetaMask in the host browser uses to reach the published chain port.
+      CHAIN_PUBLIC_RPC_URL: ${CHAIN_PUBLIC_RPC_URL:-http://127.0.0.1:8545}
       # Hardhat test account #0 — publicly known, local chain only.
       CHAIN_ISSUER_PRIVATE_KEY: ${CHAIN_ISSUER_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

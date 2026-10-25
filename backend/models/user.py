@@ -16,5 +16,14 @@ class User(Base):
     organization = Column(String, nullable=True)
     phone = Column(String, nullable=True)
     wallet_address = Column(String, nullable=True)
+    # Set only when the user proved control of wallet_address by signing a
+    # one-time nonce in their wallet. A typed-in address stays unverified.
+    wallet_verified_at = Column(DateTime, nullable=True)
+    wallet_nonce = Column(String, nullable=True)
+    wallet_nonce_expires_at = Column(DateTime, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+    @property
+    def wallet_verified(self) -> bool:
+        return bool(self.wallet_address and self.wallet_verified_at)

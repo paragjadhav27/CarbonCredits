@@ -829,6 +829,15 @@ def get_token_supply_stats():
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/api/blockchain/config", tags=["Blockchain"])
+def get_blockchain_config():
+    """Network and CCT token details for adding this chain to MetaMask."""
+    try:
+        return blockchain.get_wallet_config()
+    except (blockchain.ChainUnavailableError, blockchain.ChainConfigurationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/blockchain/status", tags=["Blockchain"])
 def get_blockchain_status():
     """Return live connectivity information for the configured blockchain RPC."""

@@ -39,8 +39,19 @@ def migrate_schema():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE land_listings ADD COLUMN parcel_id INTEGER"))
 
+    timestamp_type = "DATETIME" if not is_postgresql() else "TIMESTAMP"
     legacy_columns = {
-        "users": [("wallet_address", "VARCHAR")],
+        "users": [
+            ("wallet_address", "VARCHAR"),
+            ("wallet_verified_at", timestamp_type),
+            ("wallet_nonce", "VARCHAR"),
+            ("wallet_nonce_expires_at", timestamp_type),
+        ],
+        "credit_retirements": [
+            ("custody_mode", "VARCHAR DEFAULT 'ISSUER'"),
+            ("delivery_tx_hash", "VARCHAR"),
+            ("delivery_block_number", "INTEGER"),
+        ],
         "credits": [("tx_hash", "VARCHAR"), ("block_number", "INTEGER")],
         "trades": [("tx_hash", "VARCHAR"), ("block_number", "INTEGER")],
         "lease_contracts": [("tx_hash", "VARCHAR")],

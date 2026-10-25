@@ -709,6 +709,7 @@ def get_wallet(user: User = Depends(require_company)):
     """Return the wallet this company's retirements are attributed to."""
     return {
         "wallet_address": user.wallet_address,
+        "wallet_verified": user.wallet_verified,
         "issuer_fallback": blockchain.get_issuer_address(),
         "using_fallback": not user.wallet_address,
     }
@@ -721,16 +722,23 @@ def set_wallet(
     db: Session = Depends(get_db),
 ):
     """
-    Record the company's wallet address.
+    Record the company's wallet address without proving ownership.
 
-    Credits stay in issuer custody - this address never holds or signs anything.
-    It is the beneficiary named in the on-chain CreditRetired event, so without
-    it retirements are attributed to the platform issuer instead.
+    A typed-in address is only a label: it is the beneficiary named in custodial
+    CreditRetired events, but it is never verified, so it cannot receive CCT
+    for self-custody retirement. Link a wallet through /api/auth/wallet/verify
+    (MetaMask) for that.
     """
     try:
         address = blockchain.validate_wallet_address(body.wallet_address)
     except blockchain.ChainConfigurationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if address != user.wallet_address:
+        user.wallet_verified_at = None
     user.wallet_address = address
     db.commit()
-    return {"message": "Wallet address saved", "wallet_address": address}
+    return {
+        "message": "Wallet address saved",
+        "wallet_address": address,
+        "wallet_verified": user.wallet_verified,
+    }

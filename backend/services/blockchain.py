@@ -14,11 +14,19 @@ from typing import Any
 
 from eth_account import Account
 from web3 import Web3
-from web3.exceptions import Web3Exception
+from web3.exceptions import TransactionNotFound, Web3Exception
+from web3.logs import DISCARD
 
 
 CONTRACTS_DIR = Path(__file__).resolve().parent / "contracts"
 CHAIN_RPC_URL = os.getenv("CHAIN_RPC_URL", "http://127.0.0.1:8545")
+# The RPC URL a browser wallet should use. It differs from CHAIN_RPC_URL under
+# Docker, where the backend reaches the node as http://chain:8545.
+CHAIN_PUBLIC_RPC_URL = os.getenv("CHAIN_PUBLIC_RPC_URL", "http://127.0.0.1:8545")
+CHAIN_NAME = os.getenv("CHAIN_NAME", "CarbonChain Hardhat")
+# Development only: top up a wallet's gas so a fresh MetaMask account can sign.
+GAS_TOPUP_THRESHOLD_WEI = Web3.to_wei(0.005, "ether")
+GAS_TOPUP_AMOUNT_WEI = Web3.to_wei(0.05, "ether")
 LEASE_MILESTONES = frozenset(
     {"DRAFT", "LANDOWNER_SIGNED", "COMPANY_SIGNED", "PAID"}
 )
@@ -30,6 +38,10 @@ class ChainUnavailableError(RuntimeError):
 
 class ChainConfigurationError(RuntimeError):
     """Raised when contract exports or issuer configuration is invalid."""
+
+
+class ChainVerificationError(RuntimeError):
+    """Raised when a wallet-submitted transaction does not prove what it claims."""
 
 
 def _validate_wallet_address(address: str, field_name: str = "wallet address") -> str:
@@ -244,6 +256,132 @@ def get_token_balance(address: str) -> int:
         return int(token.functions.balanceOf(holder).call())
     except (Web3Exception, ValueError) as exc:
         raise ChainUnavailableError(f"Unable to read CCT balance: {exc}") from exc
+
+
+def get_wallet_config() -> dict[str, Any]:
+    """Network and token details a browser wallet needs to reach this chain."""
+    w3 = _build_web3()
+    _require_connection(w3)
+    token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
+    try:
+        chain_id = int(w3.eth.chain_id)
+        decimals = int(token.functions.decimals().call())
+        symbol = token.functions.symbol().call()
+    except (Web3Exception, ValueError) as exc:
+        raise ChainUnavailableError(f"Unable to read chain configuration: {exc}") from exc
+    return {
+        "chain_id": chain_id,
+        "chain_id_hex": hex(chain_id),
+        "chain_name": CHAIN_NAME,
+        "rpc_url": CHAIN_PUBLIC_RPC_URL,
+        "token_address": token.address,
+        "symbol": symbol,
+        "decimals": decimals,
+    }
+
+
+def transfer_credits(to_address: str, amount: int) -> dict[str, Any]:
+    """Deliver issuer-custodied CCT to a holder's own wallet."""
+    recipient = _validate_wallet_address(to_address, "recipient address")
+    if not isinstance(amount, int) or amount <= 0:
+        raise ChainConfigurationError("Invalid transfer parameters: amount must be positive")
+    w3 = _build_web3()
+    _require_connection(w3)
+    account, _ = _issuer(w3)
+    token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
+    return _submit_contract_call(
+        w3,
+        token.functions.transfer(recipient, amount),
+        account,
+    )
+
+
+def fund_gas_if_needed(address: str) -> dict[str, Any] | None:
+    """
+    Send the wallet a little ETH for gas when it runs low (development only).
+
+    A MetaMask account created for the demo starts with no ETH on the local
+    Hardhat chain and cannot pay for its own retire() call without this.
+    Returns the funding transaction, or None when nothing was sent.
+    """
+    if os.getenv("CARBONCHAIN_ENV", "development").lower() == "production":
+        return None
+    holder = _validate_wallet_address(address, "wallet address")
+    w3 = _build_web3()
+    _require_connection(w3)
+    account, _ = _issuer(w3)
+    try:
+        if w3.eth.get_balance(holder) >= GAS_TOPUP_THRESHOLD_WEI:
+            return None
+        transaction = {
+            "from": account.address,
+            "to": holder,
+            "value": GAS_TOPUP_AMOUNT_WEI,
+            "nonce": w3.eth.get_transaction_count(account.address),
+            "chainId": w3.eth.chain_id,
+            "gasPrice": w3.eth.gas_price,
+            "gas": 21000,
+        }
+    except (Web3Exception, ValueError) as exc:
+        raise ChainUnavailableError(f"Unable to prepare gas top-up: {exc}") from exc
+    return _send_transaction(w3, transaction, account)
+
+
+def build_retire_calldata(amount: int) -> str:
+    """ABI-encoded retire(amount) call data for a wallet to sign and send."""
+    if not isinstance(amount, int) or amount <= 0:
+        raise ChainConfigurationError("Invalid retire parameters: amount must be positive")
+    token = _contract(Web3(), "CarbonCreditToken.json", "CarbonCreditToken")
+    return token.encodeABI(fn_name="retire", args=[amount])
+
+
+def get_token_address() -> str:
+    """Checksum address of the deployed CarbonCreditToken (no RPC call)."""
+    return _contract(Web3(), "CarbonCreditToken.json", "CarbonCreditToken").address
+
+
+def verify_retire_transaction(
+    tx_hash: str,
+    expected_by: str,
+    expected_amount: int,
+) -> dict[str, Any]:
+    """
+    Confirm that ``tx_hash`` is a successful CarbonCreditToken.retire() call
+    that burned exactly ``expected_amount`` CCT from ``expected_by``.
+    """
+    holder = _validate_wallet_address(expected_by, "beneficiary address")
+    if not isinstance(tx_hash, str) or len(tx_hash) != 66 or not tx_hash.startswith("0x"):
+        raise ChainVerificationError("Invalid transaction hash")
+    w3 = _build_web3()
+    _require_connection(w3)
+    token = _contract(w3, "CarbonCreditToken.json", "CarbonCreditToken")
+    try:
+        receipt = w3.eth.get_transaction_receipt(tx_hash)
+    except TransactionNotFound as exc:
+        raise ChainVerificationError(
+            "Transaction not found on chain yet. Wait for it to be mined and retry."
+        ) from exc
+    except (Web3Exception, ValueError) as exc:
+        raise ChainUnavailableError(f"Unable to read transaction receipt: {exc}") from exc
+
+    if receipt["status"] != 1:
+        raise ChainVerificationError("Transaction was reverted on chain")
+    if not receipt["to"] or Web3.to_checksum_address(receipt["to"]) != token.address:
+        raise ChainVerificationError("Transaction was not sent to the CCT token contract")
+
+    events = token.events.CreditRetired().process_receipt(receipt, errors=DISCARD)
+    for event in events:
+        if (
+            Web3.to_checksum_address(event["args"]["by"]) == holder
+            and int(event["args"]["amount"]) == expected_amount
+        ):
+            return {
+                "tx_hash": receipt["transactionHash"].hex(),
+                "block_number": receipt["blockNumber"],
+            }
+    raise ChainVerificationError(
+        f"Transaction did not retire {expected_amount} CCT from {holder}"
+    )
 
 
 def record_trade(
