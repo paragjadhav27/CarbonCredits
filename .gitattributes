@@ -2,3 +2,9 @@
 * text=auto
 # Shell scripts run inside Linux containers; CRLF would break them.
 *.sh text eol=lf
+# Binary documents and images: never convert line endings.
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
