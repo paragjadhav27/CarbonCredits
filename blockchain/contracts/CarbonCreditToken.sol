@@ -15,6 +15,12 @@ contract CarbonCreditToken is ERC20, Ownable {
 
     constructor() ERC20("Carbon Credit Token", "CCT") Ownable(msg.sender) {}
 
+    /// @notice One CCT is one tonne of CO2e, so the token is indivisible.
+    /// @dev Without this, wallets such as MetaMask divide balances by 10^18.
+    function decimals() public pure override returns (uint8) {
+        return 0;
+    }
+
     function mint(
         address to,
         uint256 amount,

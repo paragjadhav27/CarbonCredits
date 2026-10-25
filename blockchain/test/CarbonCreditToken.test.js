@@ -15,11 +15,12 @@ describe("CarbonCreditToken", function () {
 
     expect(await token.name()).to.equal("Carbon Credit Token");
     expect(await token.symbol()).to.equal("CCT");
+    expect(await token.decimals()).to.equal(0n);
   });
 
   it("allows only the owner to mint and emits the mint audit event", async function () {
     const { token, owner, recipient, other } = await deployToken();
-    const amount = ethers.parseUnits("10", 18);
+    const amount = 10n;
 
     await expect(
       token.connect(other).mint(recipient.address, amount, 7, 9250)
@@ -35,8 +36,8 @@ describe("CarbonCreditToken", function () {
 
   it("retires the caller's credits", async function () {
     const { token, recipient } = await deployToken();
-    const amount = ethers.parseUnits("10", 18);
-    const retired = ethers.parseUnits("4", 18);
+    const amount = 10n;
+    const retired = 4n;
 
     await token.mint(recipient.address, amount, 7, 9250);
 
@@ -47,9 +48,24 @@ describe("CarbonCreditToken", function () {
     expect(await token.balanceOf(recipient.address)).to.equal(amount - retired);
   });
 
+  it("lets a holder retire credits delivered to its own wallet", async function () {
+    const { token, owner, recipient } = await deployToken();
+
+    await token.mint(owner.address, 10n, 7, 9250);
+    await token.transfer(recipient.address, 6n);
+
+    await expect(token.connect(recipient).retire(6n))
+      .to.emit(token, "CreditRetired")
+      .withArgs(recipient.address, 6n);
+
+    expect(await token.balanceOf(recipient.address)).to.equal(0n);
+    expect(await token.balanceOf(owner.address)).to.equal(4n);
+    expect(await token.totalSupply()).to.equal(4n);
+  });
+
   it("reverts when retiring more than the caller owns", async function () {
     const { token, recipient } = await deployToken();
-    const amount = ethers.parseUnits("2", 18);
+    const amount = 2n;
 
     await token.mint(recipient.address, amount, 7, 9250);
 
@@ -60,8 +76,8 @@ describe("CarbonCreditToken", function () {
 
   it("lets the owner retire custodied credits on behalf of a beneficiary", async function () {
     const { token, owner, recipient } = await deployToken();
-    const amount = ethers.parseUnits("10", 18);
-    const retired = ethers.parseUnits("4", 18);
+    const amount = 10n;
+    const retired = 4n;
 
     await token.mint(owner.address, amount, 7, 9250);
 
@@ -75,7 +91,7 @@ describe("CarbonCreditToken", function () {
 
   it("allows only the owner to call retireFor", async function () {
     const { token, owner, recipient, other } = await deployToken();
-    const amount = ethers.parseUnits("5", 18);
+    const amount = 5n;
 
     await token.mint(owner.address, amount, 7, 9250);
 
@@ -86,7 +102,7 @@ describe("CarbonCreditToken", function () {
 
   it("rejects retireFor with a zero beneficiary", async function () {
     const { token, owner } = await deployToken();
-    const amount = ethers.parseUnits("5", 18);
+    const amount = 5n;
 
     await token.mint(owner.address, amount, 7, 9250);
 
@@ -97,7 +113,7 @@ describe("CarbonCreditToken", function () {
 
   it("reverts retireFor when the owner holds too few credits", async function () {
     const { token, owner, recipient } = await deployToken();
-    const amount = ethers.parseUnits("2", 18);
+    const amount = 2n;
 
     await token.mint(owner.address, amount, 7, 9250);
 
