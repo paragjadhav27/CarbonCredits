@@ -22,12 +22,6 @@ For local tests:
 pip install -r backend/requirements-dev.txt
 ```
 
-If you need the dependencies individually:
-
-```bash
-pip install fastapi uvicorn sqlalchemy requests python-multipart
-```
-
 ## Quick start (Docker, one command)
 
 ```bash
@@ -73,6 +67,7 @@ Do not open the HTML files with `file://`.
 | XSS | All server data is rendered through an escaping template; a strict CSP (`script-src 'self'` + cdnjs) blocks inline scripts and handlers |
 | Sign-in | 5 failed attempts per IP + email in 15 minutes returns 429. Passwords need 8+ characters |
 | Roles | Minting, project changes and NDVI refresh require admin; recording trades requires company or admin |
+| Wallets | A wallet counts as linked only after it signs a single-use nonce (10-minute expiry); one wallet per account. Wallet burns are accepted only after the backend verifies the transaction receipt |
 | Calculator AI | Claude is called server-side only when `ANTHROPIC_API_KEY` is set, capped at 10 calls per IP per hour; otherwise a rule-based plan is returned |
 
 For production set `CARBONCHAIN_ENV=production`, a strong `CARBONCHAIN_SECRET`,
@@ -92,7 +87,8 @@ dependency is unavailable.
 
 ## Portal Login (Landowner / Company / Admin)
 
-Open http://127.0.0.1:5500/login.html after starting both servers.
+Open http://127.0.0.1:8000/login.html after starting the backend. The sign-in
+page also has one-click demo account buttons.
 
 | Role | Email | Password | Portal |
 |------|-------|----------|--------|
@@ -112,7 +108,11 @@ Open http://127.0.0.1:5500/login.html after starting both servers.
 1. Login → browse KYC-verified landowners with verified land
 2. View lease duration, area, net creditable carbon potential (PRELIMINARY vs ISSUED)
 3. Submit lease inquiry → track landowner response
-4. Look up issued credits by registry / tracking serial
+4. Sign the lease contract and record payment
+5. Retire issued credits (custodial, or from a linked MetaMask wallet) → download
+   the retirement certificate. Paid leases whose credits are not issued yet are
+   listed under "Paid leases waiting for credits"
+6. Look up issued credits by registry / tracking serial
 
 ### Lease blockchain audit
 
@@ -137,12 +137,15 @@ alongside the SQLite contract status.
 2. Verify/reject after offline document check
 3. Monitor company ↔ landowner lease inquiries
 4. Credit issuance queue: assign third-party VVB → record verified tCO₂e → issue serial
+   (issuing mints the matching CCT into issuer custody)
+5. Review the credit retirement log (certificate, beneficiary, burn transaction)
 
 ## Blockchain audit
 
 The local contracts are:
 
-- `CarbonCreditToken`: owner-only CCT minting and public retirement
+- `CarbonCreditToken`: owner-only CCT minting and public retirement. It has
+  0 decimals, so 1 CCT = 1 tCO2e in MetaMask too
 - `CarbonRegistry`: project, trade, and lease audit records
 
 Chain-backed application actions store `tx_hash` and `block_number` in SQLite.
@@ -159,9 +162,53 @@ GET /api/blockchain/recent
 GET /api/blockchain/leases/{contract_id}/events
 ```
 
-Wallet addresses are validated and the zero address is rejected. In the local
-demo, users without a configured wallet use the issuer account as the actor;
-this is not real user-controlled wallet signing.
+Wallet addresses are validated and the zero address is rejected. Users without
+a linked wallet use the issuer account as the actor.
+
+## MetaMask
+
+Any portal user can link a MetaMask wallet with **Connect MetaMask** in the
+portal header. MetaMask asks them to sign a one-time message. This costs no gas,
+and it proves they control the address. A typed-in address, the old
+"Enter address manually" option, is never treated as verified.
+
+A company with a linked wallet retires credits in **self-custody**:
+
+1. The platform transfers the CCT being retired from issuer custody to the
+   company's wallet, and the retirement is recorded as `PENDING`.
+2. MetaMask asks the company to confirm `CarbonCreditToken.retire(amount)`,
+   which burns the CCT from its own wallet.
+3. The backend reads that transaction's receipt. It must be a successful call to
+   the CCT contract with a `CreditRetired` event for this wallet and amount.
+   Only then is the retirement marked `RETIRED` and a certificate issued.
+
+If the company closes MetaMask before signing, the retirement stays `PENDING`
+with a **Sign burn in MetaMask** button. Companies without a linked wallet keep
+the custodial path: the platform burns the CCT with `retireFor`.
+
+```text
+GET    /api/blockchain/config                 chain id, RPC URL, CCT token address
+GET    /api/auth/wallet/nonce                 message to sign
+POST   /api/auth/wallet/verify                {address, signature}
+DELETE /api/auth/wallet
+GET    /api/auth/wallet/balance
+POST   /api/company/retirements               {..., "self_custody": true}
+POST   /api/company/retirements/{id}/confirm  {tx_hash}
+```
+
+### Local MetaMask setup
+
+- On first connect the portal offers to add the network: **CarbonChain Hardhat**,
+  RPC `http://127.0.0.1:8545`, chain ID `31337`. Set `CHAIN_PUBLIC_RPC_URL` if
+  the browser reaches the chain at a different address.
+- Outside production, the backend sends a wallet 0.05 test ETH when it has
+  less than 0.005 ETH, so a new MetaMask account can pay gas for `retire()`.
+- **Add CCT to MetaMask** on the company Credits tab shows the token balance.
+- After restarting Hardhat, reset MetaMask's cached nonces: Settings →
+  Advanced → **Clear activity tab data**. Otherwise its transactions fail with
+  a nonce error.
+- The Hardhat accounts and keys are public. Never send real funds to them, and
+  never point a wallet holding real funds at this demo.
 
 ## Parcel / AGBD Biomass API
 
@@ -236,7 +283,14 @@ python scripts/validate_gedi.py --bbox 72.9 19.2 73.0 19.25
 | GET | `/api/landowner/verification` | landowner | My issuance records |
 | GET | `/api/admin/verification/pending` | admin | Issuance queue |
 | PATCH | `/api/admin/verification/{id}` | admin | Assign VVB / verify / issue |
-| GET | `/api/registry/credits/{serial}` | public | Look up issued serial |
+| GET | `/api/registry/credits/{serial}` | public | Look up issued serial, incl. retired / remaining tCO₂e |
+| GET | `/api/company/retirable` | company | Credits the company can retire, plus paid leases awaiting issuance |
+| POST | `/api/company/retirements` | company | Retire credits (`self_custody: true` with a linked MetaMask wallet) |
+| POST | `/api/company/retirements/{id}/confirm` | company | Verify the wallet's burn transaction |
+| GET | `/api/company/retirements` | company | My retirements |
+| GET | `/api/company/retirements/{id}/certificate` | company | Retirement certificate PDF |
+| GET | `/api/admin/retirements` | admin | Retirement log |
+| GET | `/api/registry/retirements/{certificate_id}` | public | Verify a retirement certificate |
 
 ## Testing
 
@@ -253,16 +307,23 @@ cd blockchain
 npx hardhat test
 ```
 
+Expected results: `59 passed` (backend) and `12 passing` (contracts). CI also
+runs `node --check` on every `frontend/js/*.js` file and builds the Docker images.
+
 The backend suite covers authentication, role protection, land/document
-validation and access, lease transitions, blockchain rollback, and issuance
-rules.
+validation and access, lease transitions, blockchain rollback, issuance
+rules, MetaMask wallet linking and self-custody retirement. It stubs the chain;
+the self-custody path has also been run against a live Hardhat node (see
+`PROJECT_CONTEXT.md`, section 16).
 
 ## Demo limitations
 
-The public dashboard labels its headline metrics, charts, activity feed, order
-book, and liquidity pools as illustrative or simulated. They are not live
-market statistics. The trade endpoint records an audit event, but it does not
-yet implement token escrow or atomic INR settlement. Verra/Gold Standard
+The public dashboard shows live database and chain figures only (`GET
+/api/dashboard`); the CCT price is a fixed, labelled indicative reference, not
+a market feed. The trade endpoint records an audit event, but it does not yet
+implement token escrow, wallet-to-wallet CCT transfer or atomic INR
+settlement. CCT reaches a company wallet only when that company retires credits
+in self-custody. Verra/Gold Standard
 issuance remains a manual workflow model; no live registry API is called.
 
 ### Additional dependencies
